@@ -25,10 +25,11 @@ function ensureWritableStorageFolder($path) {
         $dir = __DIR__.'/../storage'.$path;
         if (!file_exists($dir)) {
             mkdir($dir, 0700, true);
-            if ($path === '/data') {
-                if (file_put_contents($dir.'/.htaccess', 'deny from all') === false) {
-                    return false;
-                }
+        }
+        if ($path === '/data' && !file_exists($dir.'/.htaccess')) {
+            $htaccess = "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n";
+            if (@file_put_contents($dir.'/.htaccess', $htaccess) === false) {
+                return false;
             }
         }
         return is_writable($dir);
@@ -36,6 +37,65 @@ function ensureWritableStorageFolder($path) {
         error_log($e);
         return false;
     }
+}
+
+function writePhpFileAtomic(string $file, string $content): bool {
+
+    $tmpFile = $file.'.'.bin2hex(random_bytes(6)).'.tmp';
+
+    if (@file_put_contents($tmpFile, $content) === false) {
+        return false;
+    }
+
+    @chmod($tmpFile, 0640);
+
+    if (!@rename($tmpFile, $file)) {
+        @unlink($tmpFile);
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * Make sure the instance doesn't run with the public default sec-key.
+ *
+ * - no config/config.php yet: create it with a random sec-key
+ * - config/config.php exists (e.g. shipped by a Docker image) but sets no custom sec-key,
+ *   or config/ is not writable: store a random key in storage/data/sec-key.php (picked up by bootstrap.php)
+ *
+ * @return bool True if the instance has a non-default sec-key afterwards.
+ */
+function ensureInstanceSecKey(Lime\App $app, string $envDir): bool {
+
+    if ($app->retrieve('sec-key') !== Cockpit::DEFAULT_SEC_KEY) {
+        return true;
+    }
+
+    $secKey = bin2hex(random_bytes(32));
+    $configDir = $envDir.'/config';
+    $configFile = $configDir.'/config.php';
+
+    if (!file_exists($configFile)) {
+
+        if (!is_dir($configDir)) {
+            @mkdir($configDir, 0755, true);
+        }
+
+        if (is_dir($configDir) && is_writable($configDir) && writePhpFileAtomic($configFile, "<?php\n\nreturn [\n    'sec-key' => '{$secKey}',\n];\n")) {
+            $app->set('sec-key', $secKey);
+            return true;
+        }
+    }
+
+    $dataDir = rtrim((string)$app->retrieve('paths/#storage', $envDir.'/storage'), '/').'/data';
+
+    if (is_dir($dataDir) && is_writable($dataDir) && writePhpFileAtomic($dataDir.'/sec-key.php', "<?php\n\nreturn '{$secKey}';\n")) {
+        $app->set('sec-key', $secKey);
+        return true;
+    }
+
+    return false;
 }
 
 // misc checks
@@ -63,20 +123,28 @@ $APP_SPACE_DIR = dirname(__DIR__);
 $APP_SPACE = null;
 
 // support ?space=myenv to install custom cockpit instance from /.spaces/*
-if (isset($_GET['space']) && $_GET['space']) {
+if (isset($_GET['space']) && $_GET['space'] !== '') {
 
-    $APP_SPACE = preg_replace('/[^a-z0-9\-_]/', '', $_GET['space']);
-    $spaceDir  = $APP_SPACE_DIR."/.spaces/{$APP_SPACE}";
+    $rawSpace = (string)$_GET['space'];
 
-    if (!file_exists($spaceDir)) {
-        $failed[] = "Space :{$APP_SPACE}: does not exist!";
+    // same rule as index.php: one path segment, so always a direct child of .spaces (which may be a symlink)
+    if (!preg_match('/\A(?!.*\.\.)[a-z0-9_\-](?:[a-z0-9_.\-]*[a-z0-9_\-])?\z/i', $rawSpace)) {
+        $failed[] = 'Invalid space name!';
     } else {
-        $APP_SPACE_DIR = $spaceDir;
+        $APP_SPACE = $rawSpace;
+        $spaceDir = $APP_SPACE_DIR.'/.spaces/'.$APP_SPACE;
+
+        if (!is_dir($spaceDir)) {
+            $failed[] = "Space :{$APP_SPACE}: does not exist!";
+        } else {
+            $APP_SPACE_DIR = $spaceDir;
+        }
     }
 }
 
 $showForm = false;
 $installed = false;
+$secKeyGenerated = true;
 $formValues = [
     'user' => 'admin',
     'name' => 'Admin',
@@ -151,6 +219,8 @@ if (!count($failed)) {
                     '_modified' => $created,
                     '_created' => $created
                 ];
+
+                $secKeyGenerated = ensureInstanceSecKey($app, $APP_SPACE_DIR);
 
                 $app->dataStorage->save('system/users', $user);
                 $app->trigger('app.system.install');
@@ -315,6 +385,13 @@ $formAction = '?'.($APP_SPACE ? "space={$APP_SPACE}" : '');
                         <div><icon class="kiss-color-muted kiss-margin-right" size="larger">person</icon><?=htmlspecialchars($formValues['user'], ENT_QUOTES, 'UTF-8')?></div>
                         <div><icon class="kiss-color-muted kiss-margin-right" size="larger">mail</icon><?=htmlspecialchars($formValues['email'], ENT_QUOTES, 'UTF-8')?></div>
                     </kiss-card>
+
+                    <?php if (!$secKeyGenerated): ?>
+                    <div class="kiss-margin kiss-color-danger">
+                        Cockpit could not store a random security key (neither <code>config/</code> nor <code>storage/data/</code> is writable)
+                        and runs with the public default key. Please set a custom <code>sec-key</code> in <code>config/config.php</code>.
+                    </div>
+                    <?php endif; ?>
 
                     <div class="kiss-margin-large-bottom kiss-color-muted">
                         For security, remove or protect the <code>install/</code> directory now that setup is complete.

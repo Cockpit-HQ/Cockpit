@@ -29,21 +29,14 @@ interface AdapterInterface
     public function loadFromPath(string $file): self;
 
     /**
-     * Loads an image from given URL.
-     */
-    public function loadFromUrl(string $url): self;
-
-    /**
      * Loads an image from a binary string representation.
      */
     public function loadFromBinary(string $data): self;
 
     /**
      * Loads an image resource.
-     *
-     * @param resource|object $resource
      */
-    public function load($resource): self;
+    public function load(mixed $resource): self;
 
     /**
      * Destroys the image.
@@ -63,12 +56,10 @@ interface AdapterInterface
     /**
      * Returns the color of the specified pixel.
      */
-    public function getPixelColor(int $x, int $y): \stdClass;
+    public function getPixelColor(int $x, int $y): \ColorThief\Image\PixelColor;
 
     /**
      * Get the raw resource.
-     *
-     * @return resource|object|null
      */
-    public function getResource();
+    public function getResource(): ?object;
 }

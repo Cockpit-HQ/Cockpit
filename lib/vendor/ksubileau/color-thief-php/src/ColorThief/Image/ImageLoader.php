@@ -17,12 +17,12 @@ use ColorThief\Exception\NotReadableException;
 use ColorThief\Exception\NotSupportedException;
 use ColorThief\Image\Adapter\AdapterInterface;
 
+/**
+ * @internal
+ */
 class ImageLoader
 {
-    /**
-     * @var AdapterInterface|string|null
-     */
-    private $preferredAdapter = null;
+    private AdapterInterface|string|null $preferredAdapter = null;
 
     /**
      * Configure the preferred adapter to use to load images.
@@ -31,7 +31,7 @@ class ImageLoader
      *                                              If null, the adapter is automatically chosen according to the
      *                                              available extensions.
      */
-    public function setPreferredAdapter($adapter): self
+    public function setPreferredAdapter(AdapterInterface|string|null $adapter): self
     {
         $this->preferredAdapter = $adapter;
 
@@ -39,16 +39,22 @@ class ImageLoader
     }
 
     /**
-     * @param mixed $source Path/URL to the image, GD resource, Imagick/Gmagick instance, or image as binary string
+     * Loads an image from given source.
      */
-    public function load($source): AdapterInterface
+    public function load(mixed $source): AdapterInterface
     {
-        $image = null;
+        if (null === $source) {
+            throw new NotReadableException('Unable to load image from null');
+        }
+
+        if ('' === $source) {
+            throw new NotReadableException('Unable to load image from empty string');
+        }
 
         $preferredAdapter = $this->preferredAdapter;
         // Select appropriate adapter depending on source type if no preference given
         if (null === $preferredAdapter) {
-            if ($this->isGdImage($source)) {
+            if ($source instanceof \GdImage) {
                 $preferredAdapter = 'Gd';
             } elseif ($this->isImagick($source)) {
                 $preferredAdapter = 'Imagick';
@@ -59,36 +65,28 @@ class ImageLoader
 
         $image = $this->createAdapter($preferredAdapter);
 
-        switch (true) {
-            case $this->isGdImage($source):
-            case $this->isImagick($source):
-            case $this->isGmagick($source):
-                return $image->load($source);
-            case $this->isBinary($source):
-                return $image->loadFromBinary($source);
-            case $this->isUrl($source):
-                return $image->loadFromUrl($source);
-            case $this->isFilePath($source):
-                return $image->loadFromPath($source);
-            default:
-                throw new NotReadableException('Image source does not exists or is not readable.');
-        }
+        return match (true) {
+            $this->isGdImage($source),
+            $this->isImagick($source),
+            $this->isGmagick($source) => $image->load($source),
+            $this->isBinary($source) => $image->loadFromBinary((string) $source),
+            $this->isFilePath($source) => $image->loadFromPath((string) $source),
+            default => throw new NotReadableException('Image source does not exist or is not readable.'),
+        };
     }
 
     /**
      * Creates an adapter instance according to config settings.
-     *
-     * @param string|AdapterInterface|null $preferredAdapter
      */
-    public function createAdapter($preferredAdapter = null): AdapterInterface
+    public function createAdapter(AdapterInterface|string|null $preferredAdapter = null): AdapterInterface
     {
         if (null === $preferredAdapter) {
             // Select first available adapter
-            if (\ColorThief\Image\Adapter\ImagickAdapter::isAvailable()) {
+            if (Adapter\ImagickAdapter::isAvailable()) {
                 $preferredAdapter = 'Imagick';
-            } elseif (\ColorThief\Image\Adapter\GmagickAdapter::isAvailable()) {
+            } elseif (Adapter\GmagickAdapter::isAvailable()) {
                 $preferredAdapter = 'Gmagick';
-            } elseif (\ColorThief\Image\Adapter\GdAdapter::isAvailable()) {
+            } elseif (Adapter\GdAdapter::isAvailable()) {
                 $preferredAdapter = 'Gd';
             } else {
                 throw new NotSupportedException('At least one of GD, Imagick or Gmagick extension must be installed. None of them was found.');
@@ -103,93 +101,92 @@ class ImageLoader
                 throw new NotSupportedException("Image adapter ({$adapterName}) could not be instantiated.");
             }
 
-            return new $adapterClass();
+            /** @var AdapterInterface $adapter */
+            $adapter = new $adapterClass();
+
+            return $adapter;
         }
 
-        if ($preferredAdapter instanceof AdapterInterface) {
-            return $preferredAdapter;
-        }
-
-        throw new NotSupportedException('Unknown image adapter type.');
+        return $preferredAdapter;
     }
 
     /**
      * Determines if given source data is a GD image.
-     *
-     * @param mixed $data
      */
-    public function isGdImage($data): bool
+    public function isGdImage(mixed $data): bool
     {
-        if (version_compare(\PHP_VERSION, '8.0.0') >= 0) {
-            return $data instanceof \GdImage;
-        }
-
-        return \is_resource($data) && 'gd' == get_resource_type($data);
+        return \is_object($data) && is_a($data, 'GdImage');
     }
 
     /**
      * Determines if given source data is an Imagick object.
-     *
-     * @param mixed $data
      */
-    public function isImagick($data): bool
+    public function isImagick(mixed $data): bool
     {
-        return is_a($data, 'Imagick');
+        return \is_object($data) && is_a($data, 'Imagick');
     }
 
     /**
      * Determines if given source data is a Gmagick object.
-     *
-     * @param mixed $data
      */
-    public function isGmagick($data): bool
+    public function isGmagick(mixed $data): bool
     {
-        return is_a($data, 'Gmagick');
+        return \is_object($data) && is_a($data, 'Gmagick');
     }
 
     /**
-     * Determines if given source data is file path.
+     * Determines if given source data is a file path.
      *
-     * @param mixed $data
+     * @phpstan-assert-if-true string|\Stringable $data
      */
-    public function isFilePath($data): bool
+    public function isFilePath(mixed $data): bool
     {
-        if (is_string($data)) {
-            try {
-                return is_file($data);
-            } catch (\Exception $e) {
-                return false;
-            }
+        if (!is_string($data) && !$data instanceof \Stringable) {
+            return false;
         }
 
-        return false;
-    }
+        $data = (string) $data;
 
-    /**
-     * Determines if given source data is url.
-     *
-     * @param mixed $data
-     */
-    public function isUrl($data): bool
-    {
-        return (bool) filter_var($data, FILTER_VALIDATE_URL);
+        if (strlen($data) > PHP_MAXPATHLEN) {
+            return false;
+        }
+
+        if (1 === preg_match('/[^ -~]/', $data)) {
+            return false;
+        }
+
+        try {
+            return is_file($data);
+        } catch (\Exception) {
+            return false;
+        }
     }
 
     /**
      * Determines if given source data is binary data.
      *
-     * @param mixed $data
+     * @phpstan-assert-if-true string|\Stringable $data
      */
-    public function isBinary($data): bool
+    public function isBinary(mixed $data): bool
     {
-        if (is_string($data)) {
-            $finfo = finfo_open(FILEINFO_MIME_TYPE);
-            $mime = finfo_buffer($finfo, $data);
-            finfo_close($finfo);
-
-            return 'text' != substr($mime, 0, 4) && 'application/x-empty' != $mime;
+        if (!is_string($data) && !$data instanceof \Stringable) {
+            return false;
         }
 
-        return false;
+        $data = (string) $data;
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+
+        if (false === $finfo) {
+            return false;
+        }
+
+        $mime = (string) finfo_buffer($finfo, $data);
+
+        if (PHP_VERSION_ID < 80400) {
+            finfo_close($finfo);
+        }
+
+        return !str_starts_with($mime, 'text') && 'application/x-empty' !== $mime;
     }
 }

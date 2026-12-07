@@ -51,6 +51,9 @@ class Spaces extends \Lime\Helper {
                 if (!$f->isDir() || $f->isDot()) continue;
 
                 $name = $f->getFilename();
+
+                // skip folders that can't be addressed as /:space (hidden folders etc.)
+                if (!self::isValidSpaceName($name)) continue;
                 $group = null;
 
                 if (\file_exists($folder."/{$name}/config/config.php")) {
@@ -88,6 +91,35 @@ class Spaces extends \Lime\Helper {
     }
 
     /**
+     * Validate a space identifier.
+     *
+     * @param mixed $name
+     * @return bool
+     */
+    public static function isValidSpaceName(mixed $name): bool {
+        // one path segment: letters, digits, `_`, `-` and inner dots (e.g. `example.com`), never `.`/`..` or hidden names
+        return \is_string($name) && \preg_match('/\A(?!.*\.\.)[a-z0-9_\-](?:[a-z0-9_.\-]*[a-z0-9_\-])?\z/i', $name) === 1;
+    }
+
+    /**
+     * Folder of an existing space. A valid name is always a direct child of the spaces folder,
+     * which may itself be a symlink (e.g. to a mounted volume).
+     *
+     * @param string $name
+     * @return string|null
+     */
+    protected function spaceDir(string $name): ?string {
+
+        if (!self::isValidSpaceName($name)) {
+            return null;
+        }
+
+        $dir = APP_SPACES_DIR."/{$name}";
+
+        return \is_dir($dir) ? $dir : null;
+    }
+
+    /**
      * Get a specific space instance by name.
      *
      * @param string $name The name of the space.
@@ -95,13 +127,17 @@ class Spaces extends \Lime\Helper {
      */
     public function space(string $name) {
 
+        if (!self::isValidSpaceName($name)) {
+            return null;
+        }
+
         if (isset($this->instances[$name])) {
             return $this->instances[$name];
         }
 
-        $dir = APP_SPACES_DIR."/{$name}";
+        $dir = $this->spaceDir($name);
 
-        if (!\file_exists($dir)) {
+        if (!$dir) {
             return null;
         }
 
@@ -155,10 +191,16 @@ class Spaces extends \Lime\Helper {
 
         $fs = $this->app->helper('fs');
         $name = $this->app->helper('utils')->slugify(\trim($name));
+
+        if (!self::isValidSpaceName($name)) {
+            return false;
+        }
+
         $path = APP_SPACES_DIR."/{$name}";
 
         // Space
         $spaceConfig = new ArrayObject([
+            'sec-key' => \bin2hex(\random_bytes(32)),
             '@space' => [
                 'group' => $options['group'],
             ]
@@ -168,20 +210,22 @@ class Spaces extends \Lime\Helper {
             return false;
         }
 
-        if ($options['datastorage']['type'] == 'mongodb') {
+        if (($options['datastorage']['type'] ?? 'mongolite') == 'mongodb') {
+
+            $server = (string)($options['datastorage']['server'] ?? '');
+            $database = (string)($options['datastorage']['database'] ?? '');
 
             if (
-                !isset($options['datastorage']['server']) ||
-                !isset($options['datastorage']['database']) ||
-                !$options['datastorage']['server'] ||
-                !$options['datastorage']['database']
+                $server === '' ||
+                $database === '' ||
+                \preg_match('/\Amongodb(?:\+srv)?:\/\//i', $server) !== 1
             ) {
                 return false;
             }
 
             $spaceConfig['database'] = [
-                'server' => $options['datastorage']['server'],
-                'options' => ['db' => $options['datastorage']['database']],
+                'server' => $server,
+                'options' => ['db' => $database],
                 'driverOptions' => []
             ];
         }
@@ -192,6 +236,11 @@ class Spaces extends \Lime\Helper {
         $fs->mkdir("{$path}/storage/data");
         $fs->mkdir("{$path}/storage/tmp");
         $fs->mkdir("{$path}/storage/uploads");
+
+        $fs->write(
+            "{$path}/storage/data/.htaccess",
+            "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n"
+        );
 
         $this->app->trigger('spaces.config.create', [$spaceConfig]);
 
@@ -235,22 +284,22 @@ class Spaces extends \Lime\Helper {
      */
     public function remove(string $name) {
 
-            $path = APP_SPACES_DIR."/{$name}";
-
-            if (!file_exists($path)) {
-                return false;
-            }
-
-            $folder = $this->app->path($path);
-
-            if ($folder) {
-
-                $this->app->trigger('spaces.remove', [$name]);
-                $this->app->helper('fs')->delete($folder);
-
-                return true;
-            }
-
+        if (!self::isValidSpaceName($name)) {
             return false;
+        }
+
+        // not resolved: for a symlinked space only the link is removed, not the storage it points to
+        $folder = $this->spaceDir($name);
+
+        if (!$folder) {
+            return false;
+        }
+
+        $this->app->trigger('spaces.remove', [$name]);
+        $this->app->helper('fs')->delete($folder);
+
+        unset($this->instances[$name]);
+
+        return true;
     }
 }

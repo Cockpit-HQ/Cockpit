@@ -11,191 +11,307 @@
 
 declare(strict_types=1);
 
-/*
- * Color Thief PHP
- *
+namespace ColorThief;
+
+use ColorThief\Colors\RgbColor;
+use ColorThief\Exception\InvalidArgumentException;
+use ColorThief\Image\Adapter\AdapterInterface;
+use ColorThief\Image\ImageLoader;
+use ColorThief\Image\PixelColor;
+use ColorThief\Internal\Mmcq;
+
+/**
  * Grabs the dominant color or a representative color palette from an image.
  *
- * This class requires the GD library to be installed on the server.
+ * This class requires one of the supported image extensions to be installed on
+ * the server: GD, Imagick, or Gmagick.
  *
- * It's a PHP port of the Color Thief Javascript library
+ * It's a PHP port of the Color Thief JavaScript library
  * (http://github.com/lokesh/color-thief), using the MMCQ
  * (modified median cut quantization) algorithm from
  * the Leptonica library (http://www.leptonica.com/).
  *
- * by Kevin Subileau - http://www.kevinsubileau.fr
+ * By Kevin Subileau - http://www.kevinsubileau.fr
+ *
  * Based on the work done by Lokesh Dhakar - http://www.lokeshdhakar.com
  * and Nick Rabinowitz
  *
  * Thanks
  * ------
- * Lokesh Dhakar - For creating the original project.
- * Nick Rabinowitz - For creating quantize.js.
- *
+ * * Lokesh Dhakar - For creating the original project.
+ * * Nick Rabinowitz - For creating quantize.js.
  */
-
-namespace ColorThief;
-
-use ColorThief\Exception\InvalidArgumentException;
-use ColorThief\Exception\NotSupportedException;
-use ColorThief\Exception\RuntimeException;
-use ColorThief\Image\Adapter\AdapterInterface;
-use ColorThief\Image\ImageLoader;
-use SplFixedArray;
-
-class ColorThief
+readonly class ColorThief
 {
-    public const SIGBITS = 5;
-    public const RSHIFT = 3;
-    public const MAX_ITERATIONS = 1000;
-    public const FRACT_BY_POPULATIONS = 0.75;
-    public const THRESHOLD_ALPHA = 62;
-    public const THRESHOLD_WHITE = 250;
-
     /**
-     * Get combined color index (3 colors as one integer) from RGB values (0-255) or RGB Histogram Buckets (0-31).
+     * Create a new ColorThief instance with the given configuration.
+     *
+     * @param int                          $quality          Sampling quality. 1 is the highest quality. There is a trade-off between quality and speed.
+     *                                                       It determines how many pixels are skipped before the next one is sampled.
+     *                                                       We rarely need to sample every single pixel in the image to get good results.
+     *                                                       The bigger the number, the faster the palette generation but the greater the
+     *                                                       likelihood that colors will be missed.
+     *                                                       Default: 10.
+     * @param int                          $whiteThreshold   Brightness threshold used to skip near-white pixels. Pixels with red, green, and blue
+     *                                                       values greater than this threshold are ignored.
+     *                                                       Range: 0-255. Set to 255 to disable the white-pixel filter.
+     *                                                       Default: 250.
+     * @param int                          $alphaThreshold   Transparency threshold used to skip transparent pixels.
+     *                                                       Alpha values are in the 0-255 range, where 0 is fully transparent and 255 is fully opaque.
+     *                                                       Pixels with an alpha value lower than this threshold are ignored.
+     *                                                       Set to 0 to disable alpha filtering.
+     *                                                       Default: 125.
+     * @param float                        $minSaturation    Minimum saturation ratio (from 0 inclusive to 1 exclusive) used to skip low-saturation pixels.
+     *                                                       Set to 0 to disable saturation filtering.
+     *                                                       Default: 0.
+     * @param ColorSpace                   $colorSpace       Color space used internally for quantization and palette extraction.
+     *                                                       Choosing OKLCH produces more perceptually uniform palettes, while RGB keeps the
+     *                                                       computation closest to raw pixel data.
+     *                                                       Default: ColorSpace::Oklch.
+     * @param AdapterInterface|string|null $preferredAdapter Optional preferred image adapter used when loading images.
+     *                                                       By default, the adapter is automatically chosen depending on the available extensions
+     *                                                       and the type of $sourceImage (for example Imagick is used if $sourceImage is an Imagick instance).
+     *                                                       You can pass one of the 'Imagick', 'Gmagick' or 'Gd' strings to use the corresponding
+     *                                                       underlying image extension, or you can pass an instance of any class implementing
+     *                                                       the AdapterInterface interface to use a custom image loader.
+     *                                                       Set to null to keep automatic adapter selection.
+     *                                                       Default: null.
      */
-    public static function getColorIndex(int $red, int $green, int $blue, int $sigBits = self::SIGBITS): int
-    {
-        return (($red >> (8 - $sigBits)) << (2 * $sigBits)) | (($green >> (8 - $sigBits)) << $sigBits) | ($blue >> (8 - $sigBits));
+    public function __construct(
+        private int $quality = 10,
+        private int $whiteThreshold = 250,
+        private int $alphaThreshold = 125,
+        private float $minSaturation = 0,
+        private ColorSpace $colorSpace = ColorSpace::Oklch,
+        private AdapterInterface|string|null $preferredAdapter = null,
+    ) {
+        if ($this->quality < 1) {
+            throw new InvalidArgumentException('The quality argument must be an positive integer.');
+        }
+
+        if ($this->whiteThreshold < 0 || $this->whiteThreshold > 255) {
+            throw new InvalidArgumentException('The whiteThreshold argument must be an integer between 0 and 255 inclusive.');
+        }
+
+        if ($this->alphaThreshold < 0 || $this->alphaThreshold > 255) {
+            throw new InvalidArgumentException('The alphaThreshold argument must be an integer between 0 and 255 inclusive.');
+        }
+
+        if (!is_finite($this->minSaturation) || $this->minSaturation < 0 || $this->minSaturation >= 1) {
+            throw new InvalidArgumentException('The minSaturation argument must be a float between 0 inclusive and 1 exclusive.');
+        }
     }
 
     /**
-     * Get RGB values (0-255) or RGB Histogram Buckets from a combined color index (3 colors as one integer).
+     * Return a new instance with one or more configuration overrides.
      *
-     * @phpstan-return ColorRGB
+     * Omitted arguments keep the current instance values.
+     *
+     * @param int                          $quality          Sampling quality. 1 is the highest quality. There is a trade-off between quality and speed.
+     *                                                       It determines how many pixels are skipped before the next one is sampled.
+     *                                                       We rarely need to sample every single pixel in the image to get good results.
+     *                                                       The bigger the number, the faster the palette generation but the greater the
+     *                                                       likelihood that colors will be missed.
+     * @param int                          $whiteThreshold   Brightness threshold used to skip near-white pixels. Pixels with red, green, and blue
+     *                                                       values greater than this threshold are ignored.
+     *                                                       Range: 0-255. Set to 255 to disable the white-pixel filter.
+     * @param int                          $alphaThreshold   Transparency threshold used to skip transparent pixels.
+     *                                                       Alpha values are in the 0-255 range, where 0 is fully transparent and 255 is fully opaque.
+     *                                                       Pixels with an alpha value lower than this threshold are ignored.
+     *                                                       Set to 0 to disable alpha filtering.
+     * @param float                        $minSaturation    Minimum saturation ratio (from 0 inclusive to 1 exclusive) used to skip low-saturation pixels.
+     *                                                       Set to 0 to disable saturation filtering.
+     * @param ?ColorSpace                  $colorSpace       Color space used internally for quantization and palette extraction.
+     *                                                       Choosing OKLCH produces more perceptually uniform palettes, while RGB keeps the
+     *                                                       computation closest to raw pixel data.
+     * @param AdapterInterface|string|null $preferredAdapter Optional preferred image adapter used when loading images.
+     *                                                       By default, the adapter is automatically chosen depending on the available extensions
+     *                                                       and the type of $sourceImage (for example Imagick is used if $sourceImage is an Imagick instance).
+     *                                                       You can pass one of the 'Imagick', 'Gmagick' or 'Gd' strings to use the corresponding
+     *                                                       underlying image extension, or you can pass an instance of any class implementing
+     *                                                       the AdapterInterface interface to use a custom image loader.
+     *                                                       Set to null to keep automatic adapter selection.
      */
-    public static function getColorsFromIndex(int $index, int $sigBits = 8): array
-    {
-        $mask = (1 << $sigBits) - 1;
+    public function with(
+        int $quality = -1,
+        int $whiteThreshold = -1,
+        int $alphaThreshold = -1,
+        float $minSaturation = -1,
+        ?ColorSpace $colorSpace = null,
+        AdapterInterface|string|null $preferredAdapter = '__UNSET__',
+    ): self {
+        /** @var list{array{name: string, sentinel: mixed}}|null $metadata */
+        static $metadata = null;
 
-        $red = ($index >> (2 * $sigBits)) & $mask;
-        $green = ($index >> $sigBits) & $mask;
-        $blue = $index & $mask;
+        // Get method parameters and their default values
+        $metadata ??= (static function () {
+            $method = new \ReflectionMethod(self::class, 'with');
 
-        return [$red, $green, $blue];
+            return array_map(
+                static fn (\ReflectionParameter $p) => [
+                    'name' => $p->getName(),
+                    'sentinel' => $p->getDefaultValue(),
+                ],
+                $method->getParameters(),
+            );
+        })();
+
+        // Compute property overrides
+        $overrides = [];
+        foreach (func_get_args() as $i => $value) {
+            $param = $metadata[$i];
+
+            // Filter out parameters that were not explicitly set
+            // (i.e. that are still equal to their invalid default value, which is used as a sentinel).
+            if ($value !== $param['sentinel']) {
+                $overrides[$param['name']] = $value;
+            }
+        }
+
+        // Get final property values
+        /** @var array{quality: int} $values */
+        $values = array_merge(get_object_vars($this), $overrides);
+
+        return new self(...$values);
     }
 
     /**
      * Gets the dominant color from the image using the median cut algorithm to cluster similar colors.
      *
-     * @param mixed                        $sourceImage  Path/URL to the image, GD resource, Imagick/Gmagick instance, or image as binary string
-     * @param int                          $quality      1 is the highest quality. There is a trade-off between quality and speed.
-     *                                                   It determines how many pixels are skipped before the next one is sampled.
-     *                                                   We rarely need to sample every single pixel in the image to get good results.
-     *                                                   The bigger the number, the faster the palette generation but the greater the
-     *                                                   likelihood that colors will be missed.
-     * @param array|null                   $area         It allows you to specify a rectangular area in the image in order to get
-     *                                                   colors only for this area. It needs to be an associative array with the
-     *                                                   following keys:
-     *                                                   $area['x']: The x-coordinate of the top left corner of the area. Default to 0.
-     *                                                   $area['y']: The y-coordinate of the top left corner of the area. Default to 0.
-     *                                                   $area['w']: The width of the area. Default to image width minus x-coordinate.
-     *                                                   $area['h']: The height of the area. Default to image height minus y-coordinate.
-     * @param string                       $outputFormat By default, color is returned as an array of three integers representing
-     *                                                   red, green, and blue values.
-     *                                                   You can choose another output format by passing one of the following values:
-     *                                                   'rgb'   : RGB string notation (ex: rgb(253, 42, 152)).
-     *                                                   'hex'   : String of the hexadecimal representation (ex: #fd2a98).
-     *                                                   'int'   : Integer color value (ex: 16591512).
-     *                                                   'array' : Default format (ex: [253, 42, 152]).
-     *                                                   'obj'   : Instance of ColorThief\Color, for custom processing.
-     * @param AdapterInterface|string|null $adapter      Optional argument to choose a preferred image adapter to use for loading the image.
-     *                                                   By default, the adapter is automatically chosen depending on the available extensions
-     *                                                   and the type of $sourceImage (for example Imagick is used if $sourceImage is an Imagick instance).
-     *                                                   You can pass one of the 'Imagick', 'Gmagick' or 'Gd' string to use the corresponding
-     *                                                   underlying image extension, or you can pass an instance of any class implementing
-     *                                                   the AdapterInterface interface to use a custom image loader.
-     * @phpstan-param ?RectangularArea $area
-     *
-     * @phpstan-return ColorRGB|Color|int|string|null
+     * @param mixed            $sourceImage Path to the image, GD resource, Imagick/Gmagick instance, or image as binary string
+     * @param ImageRegion|null $region      An optional rectangular region of the image to restrict color extraction to.
+     *                                      When null, the entire image is analyzed.
      */
-    public static function getColor($sourceImage, int $quality = 10, ?array $area = null, string $outputFormat = 'array', $adapter = null)
+    public function getColor(mixed $sourceImage, ?ImageRegion $region = null): ?RgbColor
     {
-        $palette = self::getPalette($sourceImage, 5, $quality, $area, $outputFormat, $adapter);
+        $palette = $this->getPalette($sourceImage, 5, $region);
 
-        return $palette ? $palette[0] : null;
+        if ($palette->isEmpty()) {
+            return null;
+        }
+
+        return $palette[0];
+    }
+
+    /**
+     * Get semantic swatches (Vibrant, Muted, etc.) from an image.
+     *
+     * @param mixed            $sourceImage Path to the image, GD resource, Imagick/Gmagick instance, or image as binary string
+     * @param ImageRegion|null $region      An optional rectangular region of the image to restrict color extraction to.
+     *                                      When null, the entire image is analyzed.
+     *
+     * @return ColorSwatches a map of semantic swatch roles to their best-matching color (or null if no match)
+     */
+    public function getSwatches(
+        mixed $sourceImage,
+        ?ImageRegion $region = null,
+    ): ColorSwatches {
+        $palette = $this->getPalette($sourceImage, 16, $region);
+
+        return ColorSwatches::fromPalette($palette);
     }
 
     /**
      * Gets a palette of dominant colors from the image using the median cut algorithm to cluster similar colors.
      *
-     * @param mixed                        $sourceImage  Path/URL to the image, GD resource, Imagick/Gmagick instance, or image as binary string
-     * @param int                          $colorCount   it determines the size of the palette; the number of colors returned
-     * @param int                          $quality      1 is the highest quality. There is a trade-off between quality and speed.
-     *                                                   It determines how many pixels are skipped before the next one is sampled.
-     *                                                   We rarely need to sample every single pixel in the image to get good results.
-     *                                                   The bigger the number, the faster the palette generation but the greater the
-     *                                                   likelihood that colors will be missed.
-     * @param array|null                   $area         It allows you to specify a rectangular area in the image in order to get
-     *                                                   colors only for this area. It needs to be an associative array with the
-     *                                                   following keys:
-     *                                                   $area['x']: The x-coordinate of the top left corner of the area. Default to 0.
-     *                                                   $area['y']: The y-coordinate of the top left corner of the area. Default to 0.
-     *                                                   $area['w']: The width of the area. Default to image width minus x-coordinate.
-     *                                                   $area['h']: The height of the area. Default to image height minus y-coordinate.
-     * @param string                       $outputFormat By default, colors are returned as an array of three integers representing
-     *                                                   red, green, and blue values.
-     *                                                   You can choose another output format by passing one of the following values:
-     *                                                   'rgb'   : RGB string notation (ex: rgb(253, 42, 152)).
-     *                                                   'hex'   : String of the hexadecimal representation (ex: #fd2a98).
-     *                                                   'int'   : Integer color value (ex: 16591512).
-     *                                                   'array' : Default format (ex: [253, 42, 152]).
-     *                                                   'obj'   : Instance of ColorThief\Color, for custom processing.
-     * @param AdapterInterface|string|null $adapter      Optional argument to choose a preferred image adapter to use for loading the image.
-     *                                                   By default, the adapter is automatically chosen depending on the available extensions
-     *                                                   and the type of $sourceImage (e.g. Imagick is used if $sourceImage is an Imagick instance).
-     *                                                   You can pass one of the 'Imagick', 'Gmagick' or 'Gd' string to use the corresponding
-     *                                                   underlying image extension, or you can pass an instance of any class implementing
-     *                                                   the AdapterInterface interface to use a custom image loader.
-     * @phpstan-param ?RectangularArea $area
+     * @param mixed            $sourceImage Path to the image, GD resource, Imagick/Gmagick instance, or image as binary string
+     * @param int              $colorCount  it determines the size of the palette; the number of colors returned
+     * @param ImageRegion|null $region      An optional rectangular region of the image to restrict color extraction to.
+     *                                      When null, the entire image is analyzed.
      *
-     * @return array
-     * @phpstan-return ColorRGB[]|Color[]|int[]|string[]|null
+     * @phpstan-return ColorPalette<RgbColor>
      */
-    public static function getPalette(
-        $sourceImage,
+    public function getPalette(
+        mixed $sourceImage,
         int $colorCount = 10,
-        int $quality = 10,
-        ?array $area = null,
-        string $outputFormat = 'array',
-        $adapter = null
-    ): ?array {
-        if ($colorCount < 2 || $colorCount > 256) {
-            throw new InvalidArgumentException('The number of palette colors must be between 2 and 256 inclusive.');
+        ?ImageRegion $region = null,
+    ): ColorPalette {
+        if ($colorCount < 2 || $colorCount > 20) {
+            throw new InvalidArgumentException('The number of palette colors must be between 2 and 20 inclusive.');
         }
 
-        if ($quality < 1) {
-            throw new InvalidArgumentException('The quality argument must be an integer greater than one.');
-        }
-
+        /** @var array<int, int> $histo */
         $histo = [];
-        $numPixelsAnalyzed = self::loadImage($sourceImage, $quality, $histo, $area, $adapter);
+        /** @var array<int, int> $distinctColors */
+        $distinctColors = [];
+
+        // Load image histogram and track up to $colorCount + 1 distinct 8-bit colors.
+        $numPixelsAnalyzed = $this->loadImage($sourceImage, $this->quality, $histo, $region, $colorCount + 1, $distinctColors, $this->whiteThreshold, $this->alphaThreshold, $this->minSaturation);
+
         if (0 === $numPixelsAnalyzed) {
-            throw new NotSupportedException('Unable to compute the color palette of a blank or transparent image.');
+            $numPixelsAnalyzed = self::loadImage($sourceImage, $this->quality, $histo, $region, $colorCount + 1, $distinctColors, 255, $this->alphaThreshold, $this->minSaturation);
+        }
+        if (0 === $numPixelsAnalyzed) {
+            $numPixelsAnalyzed = self::loadImage($sourceImage, $this->quality, $histo, $region, $colorCount + 1, $distinctColors, 255, 0, $this->minSaturation);
         }
 
-        // Send histogram to quantize function which clusters values
-        // using median cut algorithm
-        $palette = self::quantize($numPixelsAnalyzed, $colorCount, $histo);
+        // If the number of distinct 8-bit colors is at most $colorCount, build the palette
+        // directly from the exact pixel colors — no quantization needed.
+        if (\count($distinctColors) <= $colorCount) {
+            arsort($distinctColors);
+            $palette = array_map(
+                static fn (int $colorKey, int $population): RgbColor => new RgbColor(
+                    red: ($colorKey >> 16) & 0xFF,
+                    green: ($colorKey >> 8) & 0xFF,
+                    blue: $colorKey & 0xFF,
+                    population: $population,
+                ),
+                array_keys($distinctColors),
+                $distinctColors,
+            );
+        } else {
+            // Send histogram to quantize function which clusters values
+            // using median cut algorithm
+            $paletteData = Mmcq::quantize($numPixelsAnalyzed, $colorCount, $histo);
+            $palette = array_map(function (array $entry): RgbColor {
+                $rgb = PixelColor::fromColorSpace($this->colorSpace, ...$entry['channels']);
 
-        return array_map(function (Color $color) use ($outputFormat) {
-            return $color->format($outputFormat);
-        }, $palette);
+                return new RgbColor($rgb->red, $rgb->green, $rgb->blue, $entry['population']);
+            }, $paletteData);
+        }
+
+        // Compute proportion from the final palette population totals
+        $totalPopulation = array_sum(array_map(static fn (RgbColor $c): int => $c->population(), $palette));
+        $palette = array_map(
+            static fn (RgbColor $c): RgbColor => new RgbColor(
+                red: $c->red(),
+                green: $c->green(),
+                blue: $c->blue(),
+                population: $c->population(),
+                proportion: $totalPopulation > 0 ? $c->population() / $totalPopulation : 0,
+            ),
+            $palette,
+        );
+
+        return new ColorPalette(...$palette);
     }
 
     /**
-     * @param mixed                        $sourceImage Path/URL to the image, GD resource, Imagick instance, or image as binary string
-     * @param int                          $quality     Analyze every $quality pixels
-     * @param array<int, int>              $histo       Histogram
-     * @param AdapterInterface|string|null $adapter     Image adapter to use for loading the image
-     * @phpstan-param ?RectangularArea $area
+     * @param array<int, int> $histo             5-bit histogram (bucket index → pixel count) populated during sampling
+     * @param int             $maxDistinctColors Maximum number of distinct 8-bit RGB colors to track in $distinctColors.
+     *                                           Set to 0 (default) to disable tracking entirely.
+     * @param array<int, int> $distinctColors    Out-parameter: 24-bit RGB histogram (key = (r<<16)|(g<<8)|b, value = occurrences)
+     *                                           capped at $maxDistinctColors distinct entries.
+     *                                           Already-seen colors continue to accumulate counts even once the cap is reached.
+     *                                           Empty when $maxDistinctColors is 0.
+     *
+     * @param-out array<int, int> $histo
+     * @param-out array<int, int> $distinctColors
      */
-    private static function loadImage($sourceImage, int $quality, array &$histo, ?array $area = null, $adapter = null): int
-    {
+    private function loadImage(
+        mixed $sourceImage,
+        int $quality,
+        array &$histo,
+        ?ImageRegion $region = null,
+        int $maxDistinctColors = 0,
+        array &$distinctColors = [],
+        int $whiteThreshold = 250,
+        int $alphaThreshold = 125,
+        float $minSaturation = 0,
+    ): int {
         $loader = new ImageLoader();
-        if (null !== $adapter) {
-            $loader->setPreferredAdapter($adapter);
+        if (null !== $this->preferredAdapter) {
+            $loader->setPreferredAdapter($this->preferredAdapter);
         }
         $image = $loader->load($sourceImage);
         $startX = 0;
@@ -203,25 +319,19 @@ class ColorThief
         $width = $image->getWidth();
         $height = $image->getHeight();
 
-        if ($area) {
-            $startX = $area['x'] ?? 0;
-            $startY = $area['y'] ?? 0;
-            $width = $area['w'] ?? ($width - $startX);
-            $height = $area['h'] ?? ($height - $startY);
+        if ($region) {
+            $startX = $region->x;
+            $startY = $region->y;
+            $width = $region->width ?? ($width - $startX);
+            $height = $region->height ?? ($height - $startY);
 
             if ((($startX + $width) > $image->getWidth()) || (($startY + $height) > $image->getHeight())) {
-                throw new InvalidArgumentException('Area is out of image bounds.');
+                throw new InvalidArgumentException('Region is out of image bounds.');
             }
         }
 
-        // Fill a SplArray with zeroes to initialize the 5-bit buckets and avoid having to check isset in the pixel loop.
-        // There are 32768 buckets because each color is 5 bits (15 bits total for RGB values).
-        $totalBuckets = (1 << (3 * self::SIGBITS));
-        $histoSpl = new SplFixedArray($totalBuckets);
-        for ($i = 0; $i < $totalBuckets; ++$i) {
-            $histoSpl[$i] = 0;
-        }
-
+        $histo = [];
+        $distinctColors = [];
         $numUsefulPixels = 0;
         $pixelCount = $width * $height;
 
@@ -230,29 +340,38 @@ class ColorThief
             $y = (int) ($startY + $i / $width);
             $color = $image->getPixelColor($x, $y);
 
-            // Pixel is too transparent. Its alpha value is larger (more transparent) than THRESHOLD_ALPHA.
-            // PHP's transparency range (0-127 opaque-transparent) is reverse that of Javascript (0-255 tranparent-opaque).
-            if ($color->alpha > self::THRESHOLD_ALPHA) {
+            // Skip transparent pixels
+            if ($color->alpha < $alphaThreshold) {
                 continue;
             }
 
-            // Pixel is too white to be useful. Its RGB values all exceed THRESHOLD_WHITE
-            if ($color->red > self::THRESHOLD_WHITE && $color->green > self::THRESHOLD_WHITE && $color->blue > self::THRESHOLD_WHITE) {
+            // Skip white pixels
+            if ($color->red > $whiteThreshold && $color->green > $whiteThreshold && $color->blue > $whiteThreshold) {
                 continue;
+            }
+
+            // Skip low-saturation pixels
+            if ($minSaturation > 0) {
+                $max = max($color->red, $color->green, $color->blue);
+                if (0 === $max || ($max - min($color->red, $color->green, $color->blue)) / $max < $minSaturation) {
+                    continue;
+                }
+            }
+
+            // Track distinct 8-bit RGB colors up to $maxDistinctColors entries.
+            // Already-seen colors keep accumulating counts even after the cap is reached.
+            if ($maxDistinctColors > 0) {
+                $colorKey = ($color->red << 16) | ($color->green << 8) | $color->blue;
+                if (isset($distinctColors[$colorKey]) || \count($distinctColors) < $maxDistinctColors) {
+                    $distinctColors[$colorKey] = ($distinctColors[$colorKey] ?? 0) + 1;
+                }
             }
 
             // Count this pixel in its histogram bucket.
             ++$numUsefulPixels;
-            $bucketIndex = self::getColorIndex($color->red, $color->green, $color->blue);
-            $histoSpl[$bucketIndex] = $histoSpl[$bucketIndex] + 1;
-        }
-
-        // Copy the histogram buckets that had pixels back to a normal array.
-        $histo = [];
-        foreach ($histoSpl as $bucketInt => $numPixels) {
-            if ($numPixels > 0) {
-                $histo[$bucketInt] = $numPixels;
-            }
+            [$x, $y, $z] = $color->toColorspace($this->colorSpace);
+            $bucketIndex = Mmcq::getColorIndex($x, $y, $z);
+            $histo[$bucketIndex] = ($histo[$bucketIndex] ?? 0) + 1;
         }
 
         // Don't destroy a resource passed by the user !
@@ -263,277 +382,5 @@ class ColorThief
         }
 
         return $numUsefulPixels;
-    }
-
-    /**
-     * @param array<int, int> $histo
-     */
-    private static function vboxFromHistogram(array $histo): VBox
-    {
-        $rgbMin = [\PHP_INT_MAX, \PHP_INT_MAX, \PHP_INT_MAX];
-        $rgbMax = [-\PHP_INT_MAX, -\PHP_INT_MAX, -\PHP_INT_MAX];
-
-        // find min/max
-        foreach ($histo as $bucketIndex => $count) {
-            $rgb = self::getColorsFromIndex($bucketIndex, self::SIGBITS);
-
-            // For each color components
-            for ($i = 0; $i < 3; ++$i) {
-                if ($rgb[$i] < $rgbMin[$i]) {
-                    $rgbMin[$i] = $rgb[$i];
-                }
-                if ($rgb[$i] > $rgbMax[$i]) {
-                    $rgbMax[$i] = $rgb[$i];
-                }
-            }
-        }
-
-        return new VBox($rgbMin[0], $rgbMax[0], $rgbMin[1], $rgbMax[1], $rgbMin[2], $rgbMax[2], $histo);
-    }
-
-    /**
-     * @param int[] $partialSum
-     *
-     * @return array{VBox, VBox}|null
-     */
-    private static function doCut(string $color, VBox $vBox, array $partialSum, int $total): ?array
-    {
-        $dim1 = $color.'1';
-        $dim2 = $color.'2';
-
-        for ($i = $vBox->$dim1; $i <= $vBox->$dim2; ++$i) {
-            if ($partialSum[$i] > $total / 2) {
-                $vBox1 = $vBox->copy();
-                $vBox2 = $vBox->copy();
-                $left = $i - $vBox->$dim1;
-                $right = $vBox->$dim2 - $i;
-
-                // Choose the cut plane within the greater of the (left, right) sides
-                // of the bin in which the median pixel resides
-                if ($left <= $right) {
-                    $d2 = min($vBox->$dim2 - 1, (int) ($i + $right / 2));
-                } else { /* left > right */
-                    $d2 = max($vBox->$dim1, (int) ($i - 1 - $left / 2));
-                }
-
-                while (empty($partialSum[$d2])) {
-                    ++$d2;
-                }
-                // Avoid 0-count boxes
-                while ($partialSum[$d2] >= $total && !empty($partialSum[$d2 - 1])) {
-                    --$d2;
-                }
-
-                // set dimensions
-                $vBox1->$dim2 = $d2;
-                $vBox2->$dim1 = $d2 + 1;
-
-                return [$vBox1, $vBox2];
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<int, int> $histo
-     *
-     * @return VBox[]|null
-     */
-    private static function medianCutApply(array $histo, VBox $vBox): ?array
-    {
-        if (!$vBox->count()) {
-            return null;
-        }
-
-        // If the vbox occupies just one element in color space, it can't be split
-        if (1 == $vBox->count()) {
-            return [
-                $vBox->copy(),
-            ];
-        }
-
-        // Select the longest axis for splitting
-        $cutColor = $vBox->longestAxis();
-
-        // Find the partial sum arrays along the selected axis.
-        [$total, $partialSum] = self::sumColors($cutColor, $histo, $vBox);
-
-        return self::doCut($cutColor, $vBox, $partialSum, $total);
-    }
-
-    /**
-     * Find the partial sum arrays along the selected axis.
-     *
-     * @param string $axis r|g|b
-     * @phpstan-param 'r'|'g'|'b' $axis
-     *
-     * @param array<int, int> $histo
-     *
-     * @return array{int, array<int, int>} [$total, $partialSum]
-     */
-    private static function sumColors(string $axis, array $histo, VBox $vBox): array
-    {
-        $total = 0;
-        $partialSum = [];
-
-        // The selected axis should be the first range
-        $colorIterateOrder = array_diff(['r', 'g', 'b'], [$axis]);
-        array_unshift($colorIterateOrder, $axis);
-
-        // Retrieves iteration ranges
-        [$firstRange, $secondRange, $thirdRange] = self::getVBoxColorRanges($vBox, $colorIterateOrder);
-
-        foreach ($firstRange as $firstColor) {
-            $sum = 0;
-            foreach ($secondRange as $secondColor) {
-                foreach ($thirdRange as $thirdColor) {
-                    // Rearrange color components
-                    $bucket = [
-                        $colorIterateOrder[0] => $firstColor,
-                        $colorIterateOrder[1] => $secondColor,
-                        $colorIterateOrder[2] => $thirdColor,
-                    ];
-
-                    // The getColorIndex function takes RGB values instead of buckets. The left shift converts our bucket into its RGB value.
-                    $bucketIndex = self::getColorIndex(
-                        $bucket['r'] << self::RSHIFT,
-                        $bucket['g'] << self::RSHIFT,
-                        $bucket['b'] << self::RSHIFT,
-                        self::SIGBITS
-                    );
-
-                    if (isset($histo[$bucketIndex])) {
-                        $sum += $histo[$bucketIndex];
-                    }
-                }
-            }
-            $total += $sum;
-            $partialSum[$firstColor] = $total;
-        }
-
-        return [$total, $partialSum];
-    }
-
-    /**
-     * @phpstan-param array<'r'|'g'|'b'> $order
-     *
-     * @return int[][]
-     * @phpstan-return array{int[], int[], int[]}
-     */
-    private static function getVBoxColorRanges(VBox $vBox, array $order): array
-    {
-        $ranges = [
-            'r' => range($vBox->r1, $vBox->r2),
-            'g' => range($vBox->g1, $vBox->g2),
-            'b' => range($vBox->b1, $vBox->b2),
-        ];
-
-        return [
-            $ranges[$order[0]],
-            $ranges[$order[1]],
-            $ranges[$order[2]],
-        ];
-    }
-
-    /**
-     * Inner function to do the iteration.
-     *
-     * @param PQueue<VBox>    $priorityQueue
-     * @param array<int, int> $histo
-     */
-    private static function quantizeIter(PQueue &$priorityQueue, float $target, array $histo): void
-    {
-        $nColors = $priorityQueue->size();
-        $nIterations = 0;
-
-        while ($nIterations < self::MAX_ITERATIONS) {
-            if ($nColors >= $target) {
-                return;
-            }
-
-            if ($nIterations++ > self::MAX_ITERATIONS) {
-                // echo "infinite loop; perhaps too few pixels!"."\n";
-                return;
-            }
-
-            $vBox = $priorityQueue->pop();
-            if (null === $vBox) {
-                // Logic error: should not happen!
-                throw new RuntimeException('Failed to pop VBox from an empty queue.');
-            }
-
-            if (!$vBox->count()) { /* just put it back */
-                $priorityQueue->push($vBox);
-                ++$nIterations;
-                continue;
-            }
-            // do the cut
-            $vBoxes = self::medianCutApply($histo, $vBox);
-
-            if (!(\is_array($vBoxes) && isset($vBoxes[0]))) {
-                // Expect an array of VBox
-                throw new RuntimeException('Unexpected result from the medianCutApply function.');
-            }
-
-            $priorityQueue->push($vBoxes[0]);
-
-            if (isset($vBoxes[1])) { /* vbox2 can be null */
-                $priorityQueue->push($vBoxes[1]);
-                ++$nColors;
-            }
-        }
-    }
-
-    /**
-     * @param int             $numPixels Number of image pixels analyzed
-     * @param array<int, int> $histo     Histogram
-     *
-     * @return Color[]
-     */
-    private static function quantize(int $numPixels, int $maxColors, array &$histo): array
-    {
-        // Short-Circuits
-        if (0 === $numPixels) {
-            throw new InvalidArgumentException('Zero usable pixels found in image.');
-        }
-        if ($maxColors < 2 || $maxColors > 256) {
-            throw new InvalidArgumentException('The maxColors parameter must be between 2 and 256 inclusive.');
-        }
-        if (0 === \count($histo)) {
-            throw new InvalidArgumentException('Image produced an empty histogram.');
-        }
-
-        // check that we aren't below maxcolors already
-        //if (count($histo) <= $maxcolors) {
-        // XXX: generate the new colors from the histo and return
-        //}
-
-        $vBox = self::vboxFromHistogram($histo);
-
-        /** @var PQueue<VBox> $priorityQueue */
-        $priorityQueue = new PQueue(function (VBox $a, VBox $b) {
-            return $a->count() <=> $b->count();
-        });
-        $priorityQueue->push($vBox);
-
-        // first set of colors, sorted by population
-        self::quantizeIter($priorityQueue, self::FRACT_BY_POPULATIONS * $maxColors, $histo);
-
-        // Re-sort by the product of pixel occupancy times the size in color space.
-        $priorityQueue->setComparator(function (VBox $a, VBox $b) {
-            return ($a->count() * $a->volume()) <=> ($b->count() * $b->volume());
-        });
-
-        // next set - generate the median cuts using the (npix * vol) sorting.
-        self::quantizeIter($priorityQueue, $maxColors, $histo);
-
-        // calculate the actual colors
-        $colors = $priorityQueue->map(function (VBox $vbox) {
-            return new Color(...$vbox->avg());
-        });
-        $colors = array_reverse($colors);
-
-        return $colors;
     }
 }

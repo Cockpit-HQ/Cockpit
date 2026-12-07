@@ -32,26 +32,33 @@ class Spaces extends App {
 
             $this->hasValidCsrfToken(true);
 
-            if (!isset($space['name'])) {
+            if (!isset($space['name']) || !\is_string($space['name'])) {
                 return $this->stop(404);
             }
 
-            if ($this->app->path("#app:.spaces/{$space['name']}")) {
-                return $this->stop(['error' => "{$space['name']} already exists"], 403);
+            $slug = $this->app->helper('utils')->slugify(\trim($space['name']));
+
+            if (!\System\Helper\Spaces::isValidSpaceName($slug)) {
+                return $this->stop(['error' => 'Invalid space name'], 412);
+            }
+
+            if (\file_exists(APP_SPACES_DIR."/{$slug}")) {
+                return $this->stop(['error' => "{$slug} already exists"], 403);
             }
 
             $options = $space['options'] ?? [];
+            $dbOptions = $options['datastorage'] ?? $options['database'] ?? null;
 
             // check mongodb connection before creating space
             if (
-                isset($options['database']['type']) &&
-                $options['database']['type'] === 'mongodb' &&
-                !$this->isDatabaseConnectionValid($options['database'])
+                \is_array($dbOptions) &&
+                ($dbOptions['type'] ?? null) === 'mongodb' &&
+                !$this->isDatabaseConnectionValid($dbOptions)
             ) {
                 return $this->stop(['error' => 'Database connection failed'], 412);
             }
 
-            $space = $this->helper('spaces')->create($space['name'], $options);
+            $space = $this->helper('spaces')->create($slug, $options);
 
             return ['success' => true, 'space' => $space];
         }
@@ -85,12 +92,8 @@ class Spaces extends App {
             return $this->stop(['error' => 'User verification failed'], 412);
         }
 
-        if (!$space || !isset($space['name'])) {
-            return $this->stop(['error' => 'Space is missing'], 412);
-        }
-
-        if (\str_contains($space['name'], '.') || \str_contains($space['name'], '/')) {
-            return false;
+        if (!$space || !isset($space['name']) || !\System\Helper\Spaces::isValidSpaceName($space['name'])) {
+            return $this->stop(['error' => 'Space is missing or invalid'], 412);
         }
 
         return ['success' => $this->helper('spaces')->remove($space['name'])];
@@ -104,6 +107,7 @@ class Spaces extends App {
 
         if (
             !$options ||
+            !\is_array($options) ||
             !isset($options['type']) ||
             $options['type'] !== 'mongodb'
         ) {
@@ -119,12 +123,23 @@ class Spaces extends App {
 
     protected function isDatabaseConnectionValid(array $options) {
 
-        \DotEnv::resolveEnvsInArray($options);
+        $server = \is_string($options['server'] ?? null) ? \trim($options['server']) : '';
+        $database = \is_string($options['database'] ?? null) ? \trim($options['database']) : '';
+
+        if ($server === '' || $database === '') {
+            return false;
+        }
+
+        if (\preg_match('/\Amongodb(?:\+srv)?:\/\//i', $server) !== 1) {
+            return false;
+        }
 
         try {
 
-            $client = new \MongoHybrid\Client($options['server'], [
-                'db' => $options['database']
+            $client = new \MongoHybrid\Client($server, [
+                'db' => $database,
+                'connectTimeoutMS' => 3000,
+                'serverSelectionTimeoutMS' => 3000,
             ]);
 
             $client->lstCollections();

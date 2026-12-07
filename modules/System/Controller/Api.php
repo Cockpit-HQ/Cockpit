@@ -49,6 +49,10 @@ class Api extends App {
             return false;
         }
 
+        if (!$this->helper('acl')->isSuperAdmin() && ($key['role'] ?? null) === 'admin') {
+            return $this->stop(403);
+        }
+
         $this->checkAndLockResource($id);
 
         $key['meta'] = new ArrayObject( $key['meta']);
@@ -74,13 +78,28 @@ class Api extends App {
 
         $key = $this->param('key');
 
-        if (!$key || !isset($key['_id'], $key['key'])) {
+        if (!$key || !\is_array($key) || !isset($key['_id'], $key['key'])) {
             return $this->stop(['error' => 'key is missing'], 412);
         }
 
-        $this->app->dataStorage->remove('system/api_keys', ['_id' => $key['_id']]);
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (!\is_string($key['_id']) || $key['_id'] === '') {
+            return $this->stop(['error' => 'Invalid key id'], 412);
+        }
 
-        $this->app->trigger('app.keys.remove', [$key]);
+        $existing = $this->app->dataStorage->findOne('system/api_keys', ['_id' => $key['_id']]);
+
+        if (!$existing) {
+            return $this->stop(['error' => 'Key not found'], 404);
+        }
+
+        if (!$this->helper('acl')->isSuperAdmin() && ($existing['role'] ?? null) === 'admin') {
+            return $this->stop(['error' => 'Permission denied'], 403);
+        }
+
+        $this->app->dataStorage->remove('system/api_keys', ['_id' => $existing['_id']]);
+
+        $this->app->trigger('app.keys.remove', [$existing]);
 
         $this->cache();
 
@@ -89,25 +108,63 @@ class Api extends App {
 
     public function save() {
 
+        if (!$this->app->req_is('post')) {
+            return $this->stop(['error' => 'Method not allowed'], 405);
+        }
+
+        $this->hasValidCsrfToken(true);
+
         $key = $this->param('key');
 
-        if (!$key) {
+        if (!$key || !\is_array($key)) {
             return $this->stop(['error' => 'Key data is missing'], 412);
+        }
+
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (isset($key['_id']) && (!\is_string($key['_id']) || $key['_id'] === '')) {
+            return $this->stop(['error' => 'Invalid key id'], 412);
+        }
+
+        // a role is either unset or a role id string (`true` would otherwise match 'admin' in loose comparisons)
+        if (isset($key['role'])) {
+
+            if (!\is_string($key['role'])) {
+                return $this->stop(['error' => 'Invalid role'], 412);
+            }
+
+            $key['role'] = \trim($key['role']);
         }
 
         $key['_modified'] = \time();
         $isUpdate = isset($key['_id']);
+        $isSuperAdmin = $this->helper('acl')->isSuperAdmin();
+        $existing = null;
 
-        if (!$isUpdate) {
+        if ($isUpdate) {
+
+            $existing = $this->app->dataStorage->findOne('system/api_keys', ['_id' => $key['_id']]);
+
+            if (!$existing) {
+                return $this->stop(['error' => 'Key not found'], 404);
+            }
+
+            if (!$isSuperAdmin && ($existing['role'] ?? null) === 'admin') {
+                return $this->stop(['error' => 'Permission denied'], 403);
+            }
+        } else {
             $key['_created'] = $key['_modified'];
         }
 
-        if (!isset($key['key']) || !\trim($key['key'])) {
+        if (!$isSuperAdmin && \strtolower(\trim((string)($key['role'] ?? ''))) === 'admin') {
+            return $this->stop(['error' => 'Permission denied'], 403);
+        }
+
+        if (!isset($key['key']) || !\trim((string)$key['key'])) {
             return $this->stop(['error' => 'Key required'], 412);
         }
 
         foreach (['key', 'name'] as $k) {
-            $key[$k] = \strip_tags(\trim($key[$k]));
+            $key[$k] = \strip_tags(\trim((string)($key[$k] ?? '')));
         }
 
         // unique check
@@ -119,6 +176,12 @@ class Api extends App {
         }
 
         $this->app->trigger('app.api.keys.save', [&$key, $isUpdate]);
+
+        // always write to the record the permission checks above were done against
+        if ($existing) {
+            $key['_id'] = $existing['_id'];
+        }
+
         $this->app->dataStorage->save('system/api_keys', $key);
 
         $key = $this->app->dataStorage->findOne('system/api_keys', ['_id' => $key['_id']]);
@@ -138,6 +201,11 @@ class Api extends App {
             'filter' => ['key' => ['$ne' => 'public']],
             'sort' => ['name' => 1]
         ])->toArray();
+
+        // admin keys can only be viewed/edited/removed by super admins - don't expose their secrets either
+        if (!$this->helper('acl')->isSuperAdmin()) {
+            $keys = \array_values(\array_filter($keys, fn($key) => ($key['role'] ?? null) !== 'admin'));
+        }
 
         return $keys;
     }

@@ -57,6 +57,11 @@ class Acl extends \Lime\Helper {
 
         $role = $role ?? $this->app->helper('auth')->getUser('role');
 
+        // roles are always strings (a stored non-string role must never match anything)
+        if (!\is_string($role) || $role === '') {
+            return false;
+        }
+
         if ($this->isSuperAdmin($role)) {
             return true;
         }
@@ -147,11 +152,8 @@ class Acl extends \Lime\Helper {
 
         $role = $role ?? $this->app->helper('auth')->getUser('role');
 
-        if ($role == 'admin') {
-            return true;
-        }
-
-        return false;
+        // strict comparison: `true == 'admin'` is true in PHP
+        return \is_string($role) && $role === 'admin';
     }
 
     /**

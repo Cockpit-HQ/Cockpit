@@ -131,6 +131,7 @@ usort($languages, function($a, $b) {
                         <div class="kiss-margin-small-top">
                             <field-boolean class="kiss-size-3" v-model="user.twofa.enabled"></field-boolean>
                         </div>
+                        <?php if (!empty($user['twofa']['secret'])): ?>
                         <kiss-row class="kiss-margin animated fadeIn" v-if="user.twofa.enabled">
                             <div><img src="<?= $this->route("/system/users/getSecretQRCode/{$this->escape($user['twofa']['secret'])}/150") ?>" width="150" height="150" loading="lazy" style="background:#fff;border:10px #fff solid;"></div>
                             <div class="kiss-flex-1">
@@ -148,6 +149,7 @@ usort($languages, function($a, $b) {
                                 </kiss-card>
                             </div>
                         </kiss-row>
+                        <?php endif ?>
 
                     </kiss-card>
 
@@ -218,7 +220,11 @@ usort($languages, function($a, $b) {
                     return {
                         saving: false,
                         user: <?= json_encode($user) ?>,
-                        roles: <?= json_encode($this->helper('acl')->roles()) ?>,
+                        roles: <?= json_encode(
+                            $this->helper('acl')->isSuperAdmin()
+                                ? $this->helper('acl')->roles()
+                                : array_values(array_filter($this->helper('acl')->roles(), fn($r) => ($r['appid'] ?? null) !== 'admin'))
+                        ) ?>,
                         languages: <?= json_encode($languages) ?>,
                         view: 'general'
                     };

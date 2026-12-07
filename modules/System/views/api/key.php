@@ -1,6 +1,10 @@
 <?php
 
     $roles = $this->helper('acl')->roles();
+
+    if (!$this->helper('acl')->isSuperAdmin()) {
+        $roles = array_values(array_filter($roles, fn($role) => ($role['appid'] ?? null) !== 'admin'));
+    }
 ?>
 <kiss-container class="kiss-margin-small" size="small">
 

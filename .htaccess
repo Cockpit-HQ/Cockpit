@@ -17,14 +17,18 @@ AddDefaultCharset UTF-8
     # Protect some contents
     # Block access to all dotfiles except .spaces and .well-known/
     RewriteRule (^|/)\.(?!spaces|well-known\/) - [F,L]
-    # Block access to sensitive file extensions
-    RewriteRule \.(?:sqlite|sdb|s3db|db|yaml|yml|env|lic)$ - [F,L]
+    # Block access to sensitive file extensions, incl. SQLite WAL/SHM/journal files and IndexLite search indexes (*.idx)
+    RewriteRule \.(?:sqlite|sdb|s3db|db|idx|yaml|yml|env|lic)(?:-(?:wal|shm|journal))?$ - [F,L,NC]
     # Block direct access to the tower cli
     RewriteRule ^tower$ - [F,L]
     # Block access to sensitive config and package files
     RewriteRule (?:bootstrap\.php|composer\.json|composer\.lock|package\.json|package-lock\.json)$ - [F,L]
-    # Block direct access to PHP files in config, modules, addons, and lib folders
-    RewriteRule (?:config|modules|addons|lib)/(.*)\.php$ - [F,L]
+    # Block direct access to PHP files in config, modules, addons, and lib folders (also "file.php/extra")
+    RewriteRule (?:config|modules|addons|lib)/(.*)\.php(?:/|$) - [F,L]
+    # Never serve or execute PHP-type files from storage (also matches "file.php.", "file.php.jpg" and "file.php/extra"),
+    # except the async helper's HTTP fallback workers: storage/tmp/async/worker<uniqid>-<expiry>.php (App\Helper\Async)
+    RewriteCond $0 !^/?storage/tmp/async/worker[0-9a-f]{13}-[0-9]+\.php$
+    RewriteRule (?:^|/)storage/(?:.*/)?[^/]*\.(?:php\d?|pht|phtml|phar|phps|shtml)(?:\.[^/]*)?(?:/|$) - [F,L,NC]
 
     # map spaces :{space} to .spaces/{space}
     RewriteRule ^:(.+)/storage/(.*)$ .spaces/$1/storage/$2 [L]
@@ -116,6 +120,16 @@ AddType application/x-shockwave-flash   swf
     # Try removing etag headers (if it's coming from proxy for example)
     Header unset ETag
     Header set X-Content-Type-Options "nosniff"
+
+    # Formats that can run scripts when opened directly (SVG, XML) get a sandboxed,
+    # script-less origin. Usage via <img>, CSS or fetch() is not affected.
+    <FilesMatch "\.(?i:svgz?|xml|xslt?|xht|xhtml|rss|atom|rdf)$">
+        Header set Content-Security-Policy "sandbox"
+    </FilesMatch>
+
+    # Same for any other file in storage that is served as an XML or HTML document type
+    # (e.g. .xhtm, .mml or .xsd through the server's mime.types). Nothing in storage needs scripts.
+    Header set Content-Security-Policy "sandbox" "expr=%{REQUEST_URI} =~ m#/storage/# && %{CONTENT_TYPE} =~ m#xml|html#i"
 </IfModule>
 
 <IfModule mod_deflate.c>

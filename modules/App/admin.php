@@ -116,9 +116,10 @@ $this->on('app.admin.request', function(Lime\Request $request) use ($resolveAdmi
 
     // load i18n translation
     $i18n = $this->helper('i18n');
-    $i18n->locale = $this->retrieve('i18n', 'en');
+    $defaultLocale = $this->retrieve('i18n', 'en');
+    $i18n->locale = $i18n::isValidLocale($defaultLocale) ? $defaultLocale : 'en';
 
-    $locale = $user && isset($user['i18n']) && $user['i18n'] ? $user['i18n'] : $i18n->locale;
+    $locale = ($user && isset($user['i18n']) && $i18n::isValidLocale($user['i18n'])) ? $user['i18n'] : $i18n->locale;
 
     if ($locale !== 'en') {
 
@@ -129,12 +130,37 @@ $this->on('app.admin.request', function(Lime\Request $request) use ($resolveAdmi
             $i18nConfigFolder = '#app:config/i18n';
         }
 
+        $baseConfigDir = $this->path($i18nConfigFolder);
+        $baseConfigDir = $baseConfigDir ? \realpath($baseConfigDir) : false;
+
         foreach ($this->retrieve('modules')->getArrayCopy() as $m) {
 
             $name = basename($m->_dir);
-            $i18nPath = $this->path("{$i18nConfigFolder}/{$locale}/{$name}.php");
+            $i18nPath = null;
 
-            if (!$i18nPath) $i18nPath = $this->path("{$name}:i18n/{$locale}.php");
+            if ($baseConfigDir) {
+                $candidate = $this->path("{$i18nConfigFolder}/{$locale}/{$name}.php");
+                $realCandidate = $candidate ? \realpath($candidate) : false;
+
+                if ($realCandidate && \str_starts_with($realCandidate, $baseConfigDir.\DIRECTORY_SEPARATOR)) {
+                    $i18nPath = $realCandidate;
+                }
+            }
+
+            if (!$i18nPath) {
+                $baseModuleI18nDir = $this->path("{$name}:i18n");
+                $baseModuleI18nDir = $baseModuleI18nDir ? \realpath($baseModuleI18nDir) : false;
+
+                if ($baseModuleI18nDir) {
+                    $candidate = $this->path("{$name}:i18n/{$locale}.php");
+                    $realCandidate = $candidate ? \realpath($candidate) : false;
+
+                    if ($realCandidate && \str_starts_with($realCandidate, $baseModuleI18nDir.\DIRECTORY_SEPARATOR)) {
+                        $i18nPath = $realCandidate;
+                    }
+                }
+            }
+
             if (!$i18nPath) continue;
 
             $i18n->load($i18nPath, $locale);

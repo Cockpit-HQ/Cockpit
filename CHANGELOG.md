@@ -3,9 +3,26 @@
 ## Unreleased
 
 - Upgrade TipTap to v3.32.1
-- Fix richtext field emitting an update (marking items as modified) when content is loaded
-- Fix linkifyjs "already initialized" warnings with multiple richtext editors and custom link schemes (e.g. `assets://`) being dropped when an editor is closed
-- Make richtext field configurable: `disable` features (removed from the schema incl. shortcuts and pasted content), allowed `headings` levels, custom `blockStyles` saved as class or custom tag, configurable `bubbleMenu` and `floatingMenu`, field settings form
+- Richtext: fix spurious update on load, linkifyjs duplicate init warnings, and dropped custom link schemes
+- Richtext: add settings for disabled features, heading levels, custom `blockStyles`, and bubble/floating menus
+- Buckets: restrict `cmd` to built-in actions and add `buckets/permissions` (case-insensitive bucket names, `'*'` also inside a permission list), `buckets/strict`, `buckets/allowed_uploads`, and `buckets/max_upload_size`
+- Buckets: harden upload/rename filename sanitization, temp file cleanup, lazy folder creation, and picker error handling
+- SVG sanitizer: sanitize `.svgz` and SVG uploads/renames (Buckets, Assets) and block animated `href`/event-handler XSS
+- Assets: align blocked upload extensions with Buckets (`php3`–`php8`, `pht`, `shtml`, `xht`, `xhtm`)
+- Assets: validate `mode`, `mime`, and `quality` before thumbnail hashing and reject `.`/`..` path segments in `Asset::image()` (symlinked folders inside uploads keep working)
+- Async helper: require per-worker tokens for HTTP fallback, clean up expired worker scripts, and add `async/url` option
+- `.htaccess` & Docker: block PHP under `storage/`, SQLite WAL/SHM/journal and `.idx` files, trailing-path PHP execution, enable `mod_headers` (also in the Apache image), and add SVG/XML sandbox CSP, also for any other XML/HTML content type served from `storage/` (Apache & FrankenPHP)
+- Lime: block magic/underscore/protected controller actions in `Lime\App::invoke()`; such names still reach `__catchall` (e.g. Detektivo indexes like `_posts`)
+- i18n: validate locale identifiers and enforce `realpath` containment on translation loading and user saves
+- Install & Spaces: auto-generate random `sec-key` in `config/config.php` (or `storage/data/sec-key.php` if `config/config.php` already exists, e.g. Docker images), write `storage/data/.htaccess`, and validate space names as a single path segment (dotted names like `example.com` and symlinked space folders keep working; removing a symlinked space only removes the link)
+- CSRF: replace stored tokens that no longer verify (e.g. after the installer set a new `sec-key`) instead of failing every login
+- Spaces: remove `DotEnv` expansion from DB connection tests, require `mongodb://` URIs, and fix the `datastorage` pre-check
+- API keys: require `POST` + CSRF on `Api::save()` and block non-super-admins from managing or listing `admin`-role keys
+- Users & Roles: enforce super-admin boundaries, resolve role `appid` from storage on delete, hide other users' `apiKey`/`twofa.secret`, and restrict `Users::load()` filter fields, sorting and projections
+- ACL: strict super-admin check; reject non-string roles and non-string `_id` values (query operators) when saving/removing users, roles and API keys
+- ScriptLite: string index reads (`s[0]`, `s[i]`, `s["1"]`) return the character instead of `undefined`, and spread / rest destructuring of strings work by code point (`[..."hé"]`, `const [a, ...r] = "abc"`); stringifying or joining self-referencing arrays no longer exhausts memory (cycles become `''` as in JS, deep nesting throws a catchable `RangeError`); transpiler: fix in-place array methods on computed receivers (`a[i].push()`, `pop`, `shift`, `unshift`, `splice`, `sort`, `fill`), writes and `delete` through nested object members, multi-argument `push`, `null` elements in array-to-string, and string indexing (code points, no negative offsets, `undefined` past the end), `for…of` and array destructuring over strings
+- System Utils: enforce ACL checks on `revisions()` and CSRF validation on `flushCache()` and `resetOpcache()`
+- Updater: require master super-admin, `POST`, and CSRF; enforce HTTPS downloads, SHA-256 verification when a checksum file is published (required with `updater/requireChecksum`), optional Ed25519 signatures (`updater/publicKey`), Zip Slip/symlink protection, temp cleanup, and show failure reasons in the UI
 
 ## 2.14.1 (2026-08-26)
 

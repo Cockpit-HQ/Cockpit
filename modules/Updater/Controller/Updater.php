@@ -9,7 +9,7 @@ class Updater extends App {
 
     protected function before() {
 
-        if (!$this->helper('acl')->isSuperAdmin()) {
+        if (!$this->helper('acl')->isSuperAdmin() || !$this->helper('spaces')->isMaster()) {
             return $this->stop(401);
         }
 
@@ -27,15 +27,21 @@ class Updater extends App {
 
     public function update() {
 
+        if (!$this->app->req_is('post')) {
+            return $this->stop(['error' => 'Method not allowed'], 405);
+        }
+
+        $this->hasValidCsrfToken(true);
+
         $version = $this->param('version', 'master');
         $target = $this->helper('license')->isProprietary() ? 'pro' : 'core';
 
-        if (!\in_array($target, ['core', 'pro'])) {
-            return $this->stop(400, 'Invalid target');
+        if (!\in_array($target, ['core', 'pro'], true)) {
+            return $this->stop(['error' => 'Invalid target'], 400);
         }
 
-        if (!\in_array($version, ['master', 'develop'])) {
-            return $this->stop(400, 'Invalid version');
+        if (!\in_array($version, ['master', 'develop'], true)) {
+            return $this->stop(['error' => 'Invalid version'], 400);
         }
 
         $user = $this->helper('auth')->getUser();
@@ -53,7 +59,12 @@ class Updater extends App {
             ]
         );
 
-        $this->helper('updater')->update($version, $target);
+        try {
+            $this->helper('updater')->update($version, $target);
+        } catch (\Throwable $e) {
+            // the helper already logged the failure, surface the reason in the UI
+            return $this->stop(['error' => $e->getMessage()], 500);
+        }
 
         return ['message' => 'Update successful!'];
     }

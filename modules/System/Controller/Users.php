@@ -42,7 +42,7 @@ class Users extends App {
             $id = $this->user['_id'];
         }
 
-        $this->checkAndLockResource($id);
+        $isOwnAccount = ($id == $this->user['_id']);
 
         $user = $this->app->dataStorage->findOne('system/users', ['_id' => $id]);
 
@@ -50,7 +50,18 @@ class Users extends App {
             return false;
         }
 
-        unset($user["password"]);
+        if (!$isOwnAccount && !$this->helper('acl')->isSuperAdmin() && ($user['role'] ?? null) === 'admin') {
+            return $this->stop(403);
+        }
+
+        $this->checkAndLockResource($id);
+
+        unset($user['password'], $user['_reset_token']);
+
+        if (!$isOwnAccount) {
+            unset($user['apiKey']);
+            $user['twofa'] = ['enabled' => !empty($user['twofa']['enabled'])];
+        }
 
         $languages = $this->geti18n();
 
@@ -63,7 +74,7 @@ class Users extends App {
             'active' => true,
             'user'   => '',
             'email'  => '',
-            'role'   => 'admin',
+            'role'   => $this->helper('acl')->isSuperAdmin() ? 'admin' : 'user',
             'theme'  => 'auto',
             'i18n'   => $this->app->helper('i18n')->locale,
             '_meta'  => new \ArrayObject([])
@@ -77,14 +88,24 @@ class Users extends App {
 
     public function save() {
 
+        if (!$this->app->req_is('post')) {
+            return $this->stop(['error' => 'Method not allowed'], 405);
+        }
+
         $this->hasValidCsrfToken(true);
 
         $user = $this->param('user');
         $password = $this->param('password');
-        $isUpdate = isset($user['_id']);
+        $isUpdate = \is_array($user) && isset($user['_id']);
+        $isSuperAdmin = $this->helper('acl')->isSuperAdmin();
 
-        if (!$user) {
+        if (!$user || !\is_array($user)) {
             return $this->stop(['error' => 'User data is missing'], 412);
+        }
+
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (isset($user['_id']) && (!\is_string($user['_id']) || $user['_id'] === '')) {
+            return $this->stop(['error' => 'Invalid user id'], 412);
         }
 
         // verify current logged in user
@@ -92,9 +113,41 @@ class Users extends App {
             return $this->stop(['error' => 'User verification failed'], 412);
         }
 
+        $existingUser = null;
+
+        if ($isUpdate) {
+
+            $existingUser = $this->app->dataStorage->findOne('system/users', ['_id' => $user['_id']]);
+
+            if (!$existingUser) {
+                return $this->stop(['error' => 'User not found'], 404);
+            }
+
+            if (!$isSuperAdmin && ($existingUser['role'] ?? null) === 'admin' && $existingUser['_id'] != $this->user['_id']) {
+                return $this->stop(['error' => 'Permission denied'], 403);
+            }
+        }
+
+        // never allow client to inject reset tokens
+        unset($user['_reset_token']);
+
         // don't allow to change sensitive fields if user doesn't have permissions
         if (!$this->isAllowed('app/users/manage')) {
-            unset($user['role'], $user['active']);
+            unset($user['role'], $user['active'], $user['_meta']);
+        }
+
+        if (\array_key_exists('role', $user)) {
+
+            // a role is always a role id string (`true` would otherwise match 'admin' in loose comparisons)
+            if (!\is_string($user['role']) || !\trim($user['role'])) {
+                return $this->stop(['error' => 'Invalid role'], 412);
+            }
+
+            $user['role'] = \trim($user['role']);
+        }
+
+        if (!$isSuperAdmin && isset($user['role']) && \strtolower($user['role']) === 'admin') {
+            return $this->stop(['error' => 'Permission denied'], 403);
         }
 
         $user['_modified'] = \time();
@@ -102,12 +155,20 @@ class Users extends App {
         if (!$isUpdate) {
 
             // new user needs a password
-            if (!isset($user['password']) || !\trim($user['password'])) {
+            if (!isset($user['password']) || !\trim((string)$user['password'])) {
                 return $this->stop(['error' => 'User password required'], 412);
             }
 
-            if (!isset($user['user']) || !\trim($user['user'])) {
+            if (!isset($user['user']) || !\trim((string)$user['user'])) {
                 return $this->stop(['error' => 'Username required'], 412);
+            }
+
+            if (!isset($user['email']) || !$this->helper('utils')->isEmail($user['email'])) {
+                return $this->stop(['error' => 'Valid email required'], 412);
+            }
+
+            if (!isset($user['name']) || !\trim((string)$user['name'])) {
+                return $this->stop(['error' => 'Name cannot be empty!'], 412);
             }
 
             $user['_created'] = $user['_modified'];
@@ -115,8 +176,8 @@ class Users extends App {
 
         if (isset($user['password'])) {
 
-            if (\strlen($user['password'])){
-                $user['password'] = $this->app->hash($user['password']);
+            if (\strlen((string)$user['password'])) {
+                $user['password'] = $this->app->hash((string)$user['password']);
             } else {
                 unset($user['password']);
             }
@@ -126,16 +187,29 @@ class Users extends App {
             return $this->stop(['error' => 'Valid email required'], 412);
         }
 
-        if (isset($user['user']) && !\trim($user['user'])) {
+        if (isset($user['user']) && !\trim((string)$user['user'])) {
             return $this->stop(['error' => 'Username cannot be empty!'], 412);
         }
 
-        if (isset($user['name']) && !\trim($user['name'])) {
+        if (isset($user['name']) && !\trim((string)$user['name'])) {
             return $this->stop(['error' => 'Name cannot be empty!'], 412);
         }
 
         foreach (['name', 'user', 'email'] as $key) {
-            $user[$key] = \strip_tags(\trim($user[$key]));
+            if (isset($user[$key])) {
+                $user[$key] = \strip_tags(\trim((string)$user[$key]));
+            } elseif ($existingUser && isset($existingUser[$key])) {
+                $user[$key] = $existingUser[$key];
+            }
+        }
+
+        if (\array_key_exists('i18n', $user)) {
+
+            if ($user['i18n'] === '' || $user['i18n'] === null) {
+                $user['i18n'] = 'en';
+            } elseif (!\App\Helper\i18n::isValidLocale($user['i18n'])) {
+                return $this->stop(['error' => 'Invalid language'], 412);
+            }
         }
 
         // Prevent XSS via twofa.secret - never accept secret from client
@@ -144,8 +218,7 @@ class Users extends App {
             $enabled = !empty($user['twofa']['enabled']);
             $secret = $this->helper('twfa')->createSecret(160);
 
-            if ($isUpdate) {
-                $existingUser = $this->app->dataStorage->findOne('system/users', ['_id' => $user['_id']]);
+            if ($existingUser) {
                 $secret = $existingUser['twofa']['secret'] ?? $secret;
             }
 
@@ -158,20 +231,30 @@ class Users extends App {
 
         // unique check
 
-        $_user = $this->app->dataStorage->findOne('system/users', ['user' => $user['user']]);
+        if (isset($user['user'])) {
+            $_user = $this->app->dataStorage->findOne('system/users', ['user' => $user['user']]);
 
-        if ($_user && (!isset($user['_id']) || $user['_id'] != $_user['_id'])) {
-            return $this->app->stop(['error' =>  'Username is already used!'], 412);
+            if ($_user && (!isset($user['_id']) || $user['_id'] != $_user['_id'])) {
+                return $this->app->stop(['error' =>  'Username is already used!'], 412);
+            }
         }
 
-        $_user = $this->app->dataStorage->findOne('system/users', ['email'  => $user['email']]);
+        if (isset($user['email'])) {
+            $_user = $this->app->dataStorage->findOne('system/users', ['email'  => $user['email']]);
 
-        if ($_user && (!isset($user['_id']) || $user['_id'] != $_user['_id'])) {
-            return $this->app->stop(['error' =>  'Email is already used!'], 412);
+            if ($_user && (!isset($user['_id']) || $user['_id'] != $_user['_id'])) {
+                return $this->app->stop(['error' =>  'Email is already used!'], 412);
+            }
         }
         // --
 
         $this->app->trigger('app.users.save', [&$user, $isUpdate]);
+
+        // always write to the record the permission checks above were done against
+        if ($existingUser) {
+            $user['_id'] = $existingUser['_id'];
+        }
+
         $this->app->dataStorage->save('system/users', $user);
 
         $user = $this->app->dataStorage->findOne('system/users', ['_id' => $user['_id']]);
@@ -182,6 +265,11 @@ class Users extends App {
             $this->unlockResource($user['_id']);
             $this->helper('auth')->setUser($user);
             $this->checkAndLockResource($user['_id']);
+        } else {
+            unset($user['apiKey']);
+            if (isset($user['twofa']) && \is_array($user['twofa'])) {
+                $user['twofa'] = ['enabled' => !empty($user['twofa']['enabled'])];
+            }
         }
 
         return $user;
@@ -194,11 +282,16 @@ class Users extends App {
         $user = $this->param('user');
         $password = $this->param('password');
 
-        if (!$user || !isset($user['_id'])) {
+        if (!$user || !\is_array($user) || !isset($user['_id'])) {
             return $this->stop(['error' => 'User is missing'], 412);
         }
 
-        if ($user['_id'] == $this->user['_id']) {
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (!\is_string($user['_id']) || $user['_id'] === '') {
+            return $this->stop(['error' => 'Invalid user id'], 412);
+        }
+
+        if ($user['_id'] === $this->user['_id']) {
             return $this->stop(['error' => "User can't delete himself"], 412);
         }
 
@@ -211,7 +304,17 @@ class Users extends App {
             return $this->stop(['error' => 'User verification failed'], 412);
         }
 
-        $this->app->dataStorage->remove('system/users', ['_id' => $user['_id']]);
+        $targetUser = $this->app->dataStorage->findOne('system/users', ['_id' => $user['_id']]);
+
+        if (!$targetUser) {
+            return $this->stop(['error' => 'User not found'], 404);
+        }
+
+        if (!$this->helper('acl')->isSuperAdmin() && ($targetUser['role'] ?? null) === 'admin') {
+            return $this->stop(['error' => 'Permission denied'], 403);
+        }
+
+        $this->app->dataStorage->remove('system/users', ['_id' => $targetUser['_id']]);
 
         return ['success' => true];
     }
@@ -221,42 +324,97 @@ class Users extends App {
         $this->helper('session')->close();
         $this->hasValidCsrfToken(true);
 
-        $options = \array_merge([
+        $params = $this->param('options', []);
+        $allowedFilterFields = ['_id', 'name', 'user', 'email', 'role', 'active', 'i18n', 'theme', '_created', '_modified'];
+
+        if (!\is_array($params)) {
+            $params = [];
+        }
+
+        // only accept known options: client projections (`fields`, e.g. aliases like {"k": "$apiKey"})
+        // or sorting by arbitrary fields would leak secrets of other users
+        $options = [
             'sort'   => ['user' => 1],
             'limit'  => 1
-        ], $this->param('options', []));
+        ];
 
-        if (isset($options['filter']) && $options['filter'] && \is_string($options['filter'])) {
+        if (isset($params['sort']) && \is_array($params['sort'])) {
 
-            $filter = null;
+            $sort = [];
 
-            if (\preg_match('/^\{(.*)\}$/', $options['filter'])) {
-
-                try {
-                    $filter = json5_decode($options['filter'], true);
-                } catch (\Exception $e) {}
+            foreach ($params['sort'] as $field => $dir) {
+                if (\is_string($field) && \in_array($field, $allowedFilterFields, true) && \is_numeric($dir) && \in_array((int)$dir, [1, -1], true)) {
+                    $sort[$field] = (int)$dir;
+                }
             }
 
-            if (!$filter) {
-                $filter = [
-                    '$or' => [
-                        ['name' => ['$regex' => $options['filter']]],
-                        ['user' => ['$regex' => $options['filter']]],
-                        ['email' => ['$regex' => $options['filter']]],
-                    ]
-                ];
+            if (\count($sort)) {
+                $options['sort'] = $sort;
             }
+        }
 
-            $options['filter'] = $filter;
+        if (\array_key_exists('limit', $params)) {
+            if (\is_numeric($params['limit']) && (int)$params['limit'] > 0) {
+                $options['limit'] = (int)$params['limit'];
+            } elseif ($params['limit'] === null) {
+                unset($options['limit']);
+            }
+        }
+
+        if (isset($params['skip']) && \is_numeric($params['skip'])) {
+            $options['skip'] = \max(0, (int)$params['skip']);
+        }
+
+        if (isset($params['filter'])) {
+            $options['filter'] = $params['filter'];
+        }
+
+        if (isset($params['role']) && \is_string($params['role'])) {
+            $options['role'] = $params['role'];
+        }
+
+        if (isset($options['filter']) && $options['filter']) {
+
+            if (\is_string($options['filter'])) {
+
+                $filter = null;
+
+                if (\preg_match('/^\{(.*)\}$/', $options['filter'])) {
+
+                    try {
+                        $decoded = json5_decode($options['filter'], true);
+                        if (\is_array($decoded)) {
+                            $filter = $this->sanitizeUserFilter($decoded, $allowedFilterFields);
+                        }
+                    } catch (\Exception $e) {}
+                }
+
+                if ($filter === null) {
+                    $filter = [
+                        '$or' => [
+                            ['name' => ['$regex' => $options['filter']]],
+                            ['user' => ['$regex' => $options['filter']]],
+                            ['email' => ['$regex' => $options['filter']]],
+                        ]
+                    ];
+                }
+
+                $options['filter'] = $filter;
+
+            } elseif (\is_array($options['filter'])) {
+                $options['filter'] = $this->sanitizeUserFilter($options['filter'], $allowedFilterFields);
+            } else {
+                unset($options['filter']);
+            }
         }
 
         if (isset($options['role']) && $options['role']) {
 
-            if (!isset($options['filter'])) {
+            if (!isset($options['filter']) || !\is_array($options['filter'])) {
                 $options['filter'] = [];
             }
 
-            $options['filter']['role'] = $options['role'];
+            $options['filter']['role'] = (string)$options['role'];
         }
 
         $users = $this->app->dataStorage->find('system/users', $options)->toArray();
@@ -290,6 +448,37 @@ class Users extends App {
         $this->app->response->mime = 'svg';
 
         return $this->helper('twfa')->getQRCodeImage($secret, \intval($size));
+    }
+
+    protected function sanitizeUserFilter(array $filter, array $allowedFields): array {
+
+        $clean = [];
+        $logicalOps = ['$and', '$or', '$nor'];
+
+        foreach ($filter as $key => $val) {
+
+            if (\in_array($key, $logicalOps, true) && \is_array($val)) {
+                $clauses = [];
+                foreach ($val as $clause) {
+                    if (\is_array($clause)) {
+                        $sanitizedClause = $this->sanitizeUserFilter($clause, $allowedFields);
+                        if (!empty($sanitizedClause)) {
+                            $clauses[] = $sanitizedClause;
+                        }
+                    }
+                }
+                if (!empty($clauses)) {
+                    $clean[$key] = $clauses;
+                }
+                continue;
+            }
+
+            if (\is_string($key) && \in_array($key, $allowedFields, true)) {
+                $clean[$key] = $val;
+            }
+        }
+
+        return $clean;
     }
 
     protected function geti18n() {

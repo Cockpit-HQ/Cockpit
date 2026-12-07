@@ -16,25 +16,28 @@ namespace ColorThief\Image\Adapter;
 use ColorThief\Exception\InvalidArgumentException;
 use ColorThief\Exception\NotReadableException;
 use ColorThief\Exception\NotSupportedException;
-use Imagick;
+use ColorThief\Image\PixelColor;
 
 /**
- * @property ?Imagick $resource
+ * @internal
  */
 class ImagickAdapter extends AbstractAdapter
 {
+    /** @var \Imagick|null */
+    protected ?object $resource = null;
+
     public static function isAvailable(): bool
     {
         return extension_loaded('imagick') && class_exists('Imagick');
     }
 
-    public function load($resource): AdapterInterface
+    public function load(mixed $resource): AdapterInterface
     {
-        if (!($resource instanceof Imagick)) {
+        if (!$resource instanceof \Imagick) {
             throw new InvalidArgumentException('Argument is not an instance of Imagick.');
         }
 
-        if (Imagick::COLORSPACE_CMYK == $resource->getImageColorspace()) {
+        if (\Imagick::COLORSPACE_CMYK === $resource->getImageColorspace()) {
             // Leave original object unmodified
             $resource = clone $resource;
 
@@ -47,9 +50,9 @@ class ImagickAdapter extends AbstractAdapter
             // but for later versions (6.9.7 and 7.0.8 have been tested), conversion to SRGB seems to be required
             $imageMagickVersion = $resource->getVersion();
             if ($imageMagickVersion['versionNumber'] > 1655) {
-                $resource->transformImageColorspace(Imagick::COLORSPACE_SRGB);
+                $resource->transformImageColorspace(\Imagick::COLORSPACE_SRGB);
             } else {
-                $resource->transformImageColorspace(Imagick::COLORSPACE_RGB);
+                $resource->transformImageColorspace(\Imagick::COLORSPACE_RGB);
             }
         }
 
@@ -58,7 +61,7 @@ class ImagickAdapter extends AbstractAdapter
 
     public function loadFromBinary(string $data): AdapterInterface
     {
-        $resource = new Imagick();
+        $resource = new \Imagick();
         try {
             $resource->readImageBlob($data);
         } catch (\ImagickException $e) {
@@ -71,7 +74,7 @@ class ImagickAdapter extends AbstractAdapter
     public function loadFromPath(string $file): AdapterInterface
     {
         try {
-            $resource = new Imagick($file);
+            $resource = new \Imagick($file);
         } catch (\ImagickException $e) {
             throw new NotReadableException("Unable to read image from path ({$file}).", 0, $e);
         }
@@ -79,9 +82,18 @@ class ImagickAdapter extends AbstractAdapter
         return $this->load($resource);
     }
 
+    private function imagick(): \Imagick
+    {
+        if (!$this->resource instanceof \Imagick) {
+            throw new \RuntimeException('No image loaded.');
+        }
+
+        return $this->resource;
+    }
+
     public function destroy(): void
     {
-        if ($this->resource) {
+        if ($this->resource instanceof \Imagick) {
             $this->resource->clear();
         }
         parent::destroy();
@@ -89,28 +101,28 @@ class ImagickAdapter extends AbstractAdapter
 
     public function getHeight(): int
     {
-        return $this->resource->getImageHeight();
+        return $this->imagick()->getImageHeight();
     }
 
     public function getWidth(): int
     {
-        return $this->resource->getImageWidth();
+        return $this->imagick()->getImageWidth();
     }
 
-    public function getPixelColor(int $x, int $y): \stdClass
+    public function getPixelColor(int $x, int $y): PixelColor
     {
         /** @var \ImagickPixel $pixel */
-        $pixel = $this->resource->getImagePixelColor($x, $y);
+        $pixel = $this->imagick()->getImagePixelColor($x, $y);
 
         // Un-normalized values don't give a full range 0-1 alpha channel
         // So we ask for normalized values, and then we un-normalize it ourselves.
         $colorArray = $pixel->getColor(1);
-        $color = new \stdClass();
-        $color->red = (int) round($colorArray['r'] * 255);
-        $color->green = (int) round($colorArray['g'] * 255);
-        $color->blue = (int) round($colorArray['b'] * 255);
-        $color->alpha = (int) (127 - round($colorArray['a'] * 127));
 
-        return $color;
+        return new PixelColor(
+            red: (int) round($colorArray['r'] * 255),
+            green: (int) round($colorArray['g'] * 255),
+            blue: (int) round($colorArray['b'] * 255),
+            alpha: (int) (round($colorArray['a'] * 255)),
+        );
     }
 }

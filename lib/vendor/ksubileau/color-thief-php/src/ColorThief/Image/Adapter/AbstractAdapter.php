@@ -13,18 +13,17 @@ declare(strict_types=1);
 
 namespace ColorThief\Image\Adapter;
 
-use ColorThief\Exception\NotReadableException;
 use ColorThief\Exception\NotSupportedException;
 
 /**
  * Base adapter implementation to handle image manipulation.
+ *
+ * @internal
  */
 abstract class AbstractAdapter implements AdapterInterface
 {
-    /**
-     * @var object|resource|null Image resource/object of current image adapter
-     */
-    protected $resource;
+    /** The image instance of current image adapter. */
+    protected ?object $resource = null;
 
     /**
      * Creates new instance of the image adapter.
@@ -36,34 +35,12 @@ abstract class AbstractAdapter implements AdapterInterface
         }
     }
 
-    public function load($resource): AdapterInterface
+    public function load(mixed $resource): AdapterInterface
     {
+        \assert(\is_object($resource));
         $this->resource = $resource;
 
         return $this;
-    }
-
-    public function loadFromUrl(string $url): AdapterInterface
-    {
-        $options = [
-            'http' => [
-                'method' => 'GET',
-                'protocol_version' => 1.1, // force use HTTP 1.1 for service mesh environment with envoy
-                'header' => [
-                    'Accept-language: en',
-                    'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:95.0) Gecko/20100101 Firefox/95.0',
-                ],
-            ],
-        ];
-
-        $context = stream_context_create($options);
-
-        $data = @file_get_contents($url, false, $context);
-        if (false === $data) {
-            throw new NotReadableException("Unable to load image from url ({$url}).");
-        }
-
-        return $this->loadFromBinary($data);
     }
 
     public function destroy(): void
@@ -71,7 +48,7 @@ abstract class AbstractAdapter implements AdapterInterface
         $this->resource = null;
     }
 
-    public function getResource()
+    public function getResource(): ?object
     {
         return $this->resource;
     }

@@ -57,13 +57,34 @@ class Roles extends App {
 
         $role = $this->param('role');
 
-        if (!$role || !isset($role['_id'], $role['appid'])) {
+        if (!$role || !\is_array($role) || !isset($role['_id'])) {
             return $this->stop(['error' => 'Role is missing'], 412);
         }
 
-        $this->app->dataStorage->remove('system/roles', ['_id' => $role['_id']]);
-        $this->app->dataStorage->update('system/users', ['role' => $role['appid']], ['role' => 'user']);
-        $this->app->dataStorage->update('system/api_keys', ['role' => $role['appid']], ['role' => null]);
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (!\is_string($role['_id']) || $role['_id'] === '') {
+            return $this->stop(['error' => 'Invalid role id'], 412);
+        }
+
+        $existing = $this->app->dataStorage->findOne('system/roles', ['_id' => $role['_id']]);
+
+        if (!$existing) {
+            return $this->stop(['error' => 'Role not found'], 404);
+        }
+
+        $appid = \strtolower(\trim((string)($existing['appid'] ?? '')));
+
+        if ($appid === '' || $appid === 'admin') {
+            return $this->stop(['error' => 'Permission denied'], 403);
+        }
+
+        if (!$this->helper('acl')->isSuperAdmin() && !$this->canManageRolePermissions($existing['permissions'] ?? [])) {
+            return $this->stop(['error' => 'Permission denied'], 403);
+        }
+
+        $this->app->dataStorage->remove('system/roles', ['_id' => $existing['_id']]);
+        $this->app->dataStorage->update('system/users', ['role' => $existing['appid']], ['role' => 'user']);
+        $this->app->dataStorage->update('system/api_keys', ['role' => $existing['appid']], ['role' => null]);
 
         $this->cache();
         $this->helper('api')->cache();
@@ -77,24 +98,47 @@ class Roles extends App {
 
         $role = $this->param('role');
 
-        if (!$role) {
+        if (!$role || !\is_array($role)) {
             return $this->stop(['error' => 'Role data is missing'], 412);
+        }
+
+        // ids are plain strings - never accept query operators (e.g. {"$in": [...]}) as id
+        if (isset($role['_id']) && (!\is_string($role['_id']) || $role['_id'] === '')) {
+            return $this->stop(['error' => 'Invalid role id'], 412);
         }
 
         $role['_modified'] = \time();
         $isUpdate = isset($role['_id']);
+        $isSuperAdmin = $this->helper('acl')->isSuperAdmin();
+        $existing = null;
 
-        if (!$isUpdate) {
-            $role['appid'] = \strtolower($role['appid']);
+        if ($isUpdate) {
+            $existing = $this->app->dataStorage->findOne('system/roles', ['_id' => $role['_id']]);
+
+            if (!$existing) {
+                return $this->stop(['error' => 'Role not found'], 404);
+            }
+
+            if (!$isSuperAdmin && !$this->canManageRolePermissions($existing['permissions'] ?? [])) {
+                return $this->stop(['error' => 'Permission denied'], 403);
+            }
+        } else {
             $role['_created'] = $role['_modified'];
         }
 
-        if (!isset($role['appid']) || !\trim($role['appid'])) {
+        if (!isset($role['appid']) || !\trim((string)$role['appid'])) {
             return $this->stop(['error' => 'appid required'], 412);
         }
 
         foreach (['appid', 'name', 'info'] as $key) {
-            $role[$key] = \strip_tags(\trim($role[$key]));
+            $role[$key] = \strip_tags(\trim((string)($role[$key] ?? '')));
+        }
+
+        $role['appid'] = \strtolower($role['appid']);
+
+        // admin role is protected (superadmin)
+        if ($role['appid'] === 'admin') {
+            return $this->app->stop(['error' => 'appid is already used!'], 412);
         }
 
         // unique check
@@ -102,11 +146,6 @@ class Roles extends App {
         $_role = $this->app->dataStorage->findOne('system/roles', ['appid' => $role['appid']]);
 
         if ($_role && (!isset($role['_id']) || $role['_id'] != $_role['_id'])) {
-            return $this->app->stop(['error' => 'appid is already used!'], 412);
-        }
-
-        // admin role is protected (superadmin)
-        if ($role['appid'] == 'admin') {
             return $this->app->stop(['error' => 'appid is already used!'], 412);
         }
 
@@ -118,6 +157,11 @@ class Roles extends App {
             }
         } else {
             $role['permissions'] = [];
+        }
+
+        // prevent privilege escalation: non-super-admins may only grant permissions they hold
+        if (!$isSuperAdmin && !$this->canManageRolePermissions($role['permissions'])) {
+            return $this->stop(['error' => 'Permission denied: cannot grant permissions you do not hold'], 403);
         }
 
         // cleanup expressions
@@ -148,6 +192,12 @@ class Roles extends App {
         }
 
         $this->app->trigger('app.roles.save', [&$role, $isUpdate]);
+
+        // always write to the record the permission checks above were done against
+        if ($existing) {
+            $role['_id'] = $existing['_id'];
+        }
+
         $this->app->dataStorage->save('system/roles', $role);
 
         $role = $this->app->dataStorage->findOne('system/roles', ['_id' => $role['_id']]);
@@ -169,6 +219,17 @@ class Roles extends App {
         ])->toArray();
 
         return $roles;
+    }
+
+    protected function canManageRolePermissions(array $permissions): bool {
+
+        foreach ($permissions as $permission => $enabled) {
+            if ($enabled && !$this->isAllowed((string)$permission)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     protected function cache() {
