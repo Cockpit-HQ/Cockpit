@@ -90,7 +90,12 @@ $this->module('assets')->extend([
         $allowed   = $allowed == '*' ? true : str_replace([' ', ','], ['', '|'], preg_quote(is_array($allowed) ? implode(',', $allowed) : $allowed));
         $max_size  = $this->app->retrieve('assets/max_upload_size', 0);
 
-        $forbiddenExtension = ['bat', 'exe', 'sh', 'php', 'phar', 'phtml', 'phps', 'htm', 'html', 'xhtml', 'htaccess'];
+        $forbiddenExtension = [
+            'bat', 'exe', 'sh',
+            'php', 'php3', 'php4', 'php5', 'php7', 'php8',
+            'phar', 'phtml', 'phps', 'pht', 'shtml',
+            'htm', 'html', 'xht', 'xhtm', 'xhtml', 'htaccess',
+        ];
         $forbiddenMime = [
             'application/x-httpd-php', 'application/x-php', 'text/x-php',
             'text/html', 'application/xhtml+xml'
@@ -123,7 +128,7 @@ $this->module('assets')->extend([
 
                 if (!$files['error'][$i] && $_isAllowed && $_sizeAllowed && ($isUpload ? move_uploaded_file($files['tmp_name'][$i], $_file) : rename($files['tmp_name'][$i], $_file))) {
 
-                    if (\preg_match('/\.svg$/i', $_file) && !\SVGSanitizer::sanitizeFile($_file)) {
+                    if ((\preg_match('/\.svgz?$/i', $_file) || strtolower((string)$_mime) === 'image/svg+xml') && !\SVGSanitizer::sanitizeFile($_file)) {
                         @unlink($_file);
                         $failed[] = $files['name'][$i];
                         continue;

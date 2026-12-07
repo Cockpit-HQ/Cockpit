@@ -100,16 +100,20 @@ $APP_SPACE = null;
 // support /:space/* to load custom cockpit instance from /.spaces/*
 if ($APP_ROUTE && str_starts_with($APP_ROUTE, '/:')) {
 
-    $parts    = explode('/', $APP_ROUTE);
-    $space    = substr($parts[1], 1);
-    $spaceDir = APP_SPACES_DIR."/{$space}";
+    $parts = explode('/', $APP_ROUTE);
+    $space = substr($parts[1], 1);
 
-    if (file_exists($spaceDir)) {
-        $APP_ROUTE = '/'.trim(implode('/', array_slice($parts, 2)), '/');
-        $APP_BASE_URL .= (str_starts_with(APP_SPACES_DIR, __DIR__) ? substr(APP_SPACES_DIR, strlen(__DIR__)) : APP_SPACES_DIR)."/{$space}";
-        $APP_BASE_ROUTE .= "/:{$space}";
-        $APP_SPACE_DIR = $spaceDir;
-        $APP_SPACE = $space;
+    // a single path segment (no separators, no leading dot, no `..`) is always a direct child of the
+    // spaces folder, so the folder itself may be a symlink to storage elsewhere
+    if (preg_match('/\A(?!.*\.\.)[a-z0-9_\-](?:[a-z0-9_.\-]*[a-z0-9_\-])?\z/i', $space)) {
+
+        if (is_dir(APP_SPACES_DIR."/{$space}")) {
+            $APP_ROUTE = '/'.trim(implode('/', array_slice($parts, 2)), '/');
+            $APP_BASE_URL .= (str_starts_with(APP_SPACES_DIR, __DIR__) ? substr(APP_SPACES_DIR, strlen(__DIR__)) : APP_SPACES_DIR)."/{$space}";
+            $APP_BASE_ROUTE .= "/:{$space}";
+            $APP_SPACE_DIR = APP_SPACES_DIR."/{$space}";
+            $APP_SPACE = $space;
+        }
     }
 }
 

@@ -138,6 +138,10 @@ export default {
                 this.filter = '';
 
                 this.loading = false;
+
+            }).catch(rsp => {
+                this.loading = false;
+                App.ui.notify(rsp?.error || 'Loading files failed!', 'error');
             });
         },
 
@@ -194,10 +198,17 @@ export default {
 
                     this.selectedFile = null;
 
-                    this.$request(`/system/buckets/api/${this.bucket}`, {cmd: 'rename', path: item.path, name}).then(() => {
+                    this.$request(`/system/buckets/api/${this.bucket}`, {cmd: 'rename', path: item.path, name}).then(rsp => {
 
-                        item.path = item.path.replace(item.name, name);
-                        item.name = name;
+                        if (!rsp?.success) {
+                            App.ui.notify('Renaming failed!', 'error');
+                        }
+
+                        // reload: the server may normalize the name (e.g. trailing dots) or reject it
+                        this.loadpath();
+
+                    }).catch(rsp => {
+                        App.ui.notify(rsp?.error || 'Renaming failed!', 'error');
                     });
                 }
             });

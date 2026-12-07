@@ -15,6 +15,12 @@ class SVGSanitizer
     protected const REMOTE_URI_SCHEMES = ['http', 'https', 'ftp'];
     protected const SAFE_LINK_SCHEMES = ['http', 'https', 'mailto', 'tel'];
     protected const SAFE_IMAGE_SCHEMES = ['http', 'https'];
+    protected const ANIMATION_VALUE_ATTRIBUTES = ['values', 'from', 'to', 'by'];
+
+    /**
+     * Maximum decompressed size accepted for gzip-compressed (.svgz) input.
+     */
+    public const MAX_DECODED_SIZE = 52428800; // 50 MB
 
     /**
      * @var DOMDocument
@@ -71,7 +77,56 @@ class SVGSanitizer
     }
 
     /**
-     * Sanitize an SVG file in place.
+     * Sanitize uploaded SVG contents (remote references removed).
+     *
+     * Gzip-compressed input (.svgz) is decompressed, sanitized and compressed
+     * again, so it can't bypass sanitization by being served with
+     * `Content-Encoding: gzip`.
+     *
+     * @param string $contents
+     * @return string|false
+     */
+    public static function sanitizeContents($contents) {
+
+        if (!is_string($contents)) {
+            return false;
+        }
+
+        $gzipped = strncmp($contents, "\x1f\x8b", 2) === 0;
+
+        if ($gzipped) {
+
+            if (!function_exists('gzdecode') || !function_exists('gzencode')) {
+                return false;
+            }
+
+            // corrupt or oversized input emits a warning, which a strict error handler may throw
+            try {
+                $contents = @gzdecode($contents, static::MAX_DECODED_SIZE);
+            } catch (\Throwable $e) {
+                return false;
+            }
+
+            // gzdecode's max length is not exact (it may overshoot by a buffer chunk)
+            if (!is_string($contents) || strlen($contents) > static::MAX_DECODED_SIZE) {
+                return false;
+            }
+        }
+
+        $sanitizer = new static();
+        $sanitizer->removeRemoteReferences(true);
+
+        $clean = $sanitizer->sanitize($contents);
+
+        if (!is_string($clean)) {
+            return false;
+        }
+
+        return $gzipped ? gzencode($clean, 9) : $clean;
+    }
+
+    /**
+     * Sanitize an SVG file in place (plain or gzip-compressed).
      *
      * @param string $path
      * @return bool
@@ -84,10 +139,7 @@ class SVGSanitizer
             return false;
         }
 
-        $sanitizer = new static();
-        $sanitizer->removeRemoteReferences(true);
-
-        $clean = $sanitizer->sanitize($dirty);
+        $clean = static::sanitizeContents($dirty);
 
         if (!is_string($clean)) {
             return false;
@@ -372,6 +424,12 @@ class SVGSanitizer
                 continue;
             }
 
+            // animations rewrite attributes at runtime, bypassing the checks on static values
+            if ($this->hasUnsafeAnimationTarget($currentElement)) {
+                $currentElement->parentNode?->removeChild($currentElement);
+                continue;
+            }
+
             $this->cleanAttributesOnWhitelist($currentElement);
 
             if ($tagName === 'style' && !$this->sanitizeStyleElement($currentElement)) {
@@ -515,6 +573,61 @@ class SVGSanitizer
     }
 
     /**
+     * Does the element animate an attribute that can run scripts or load resources?
+     *
+     * e.g. <animate attributeName="xlink:href" values="javascript:..."> inside a link
+     *
+     * @param \DOMElement $element
+     * @return bool
+     */
+    protected function hasUnsafeAnimationTarget(\DOMElement $element)
+    {
+        $target = $this->getNormalizedAttributeValue($element, 'attributename');
+
+        if ($target === null || trim($target) === '') {
+            return false;
+        }
+
+        $target = $this->normalizeUriForChecks($target);
+
+        // nothing usable left after normalization
+        if ($target === '') {
+            return true;
+        }
+
+        // href, xlink:href or any other prefix bound to the xlink namespace
+        if (strpos($target, 'href') !== false) {
+            return true;
+        }
+
+        $separator = strrpos($target, ':');
+        $localName = $separator === false ? $target : substr($target, $separator + 1);
+
+        // event handlers (onclick, onload, ...)
+        return strpos($localName, 'on') === 0;
+    }
+
+    /**
+     * Animation values (semicolon separated) must not carry script or data URIs.
+     *
+     * @param string $value
+     * @return bool
+     */
+    protected function containsUnsafeAnimationValue($value)
+    {
+        foreach (explode(';', $value) as $item) {
+
+            $scheme = $this->extractUriScheme($this->normalizeUriForChecks($item));
+
+            if ($scheme !== null && !in_array($scheme, self::SAFE_LINK_SCHEMES, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param array $values
      * @return array
      */
@@ -605,6 +718,10 @@ class SVGSanitizer
 
         if ($this->isUrlBearingAttribute($attributeName)) {
             return $this->sanitizeUrlFunctionValue($value);
+        }
+
+        if (in_array($attributeName, self::ANIMATION_VALUE_ATTRIBUTES, true)) {
+            return $this->containsUnsafeAnimationValue($value) ? null : $value;
         }
 
         return $value;

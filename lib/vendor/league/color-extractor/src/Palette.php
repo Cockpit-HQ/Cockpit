@@ -90,7 +90,7 @@ class Palette implements \Countable, \IteratorAggregate
                 throw new \RuntimeException('Failed to fetch image from URL');
             }
         } finally {
-            curl_close($ch);
+            unset($ch);
         }
 
         return self::fromContents($contents, $backgroundColor);
@@ -107,7 +107,6 @@ class Palette implements \Countable, \IteratorAggregate
     public static function fromContents($contents, $backgroundColor = null) {
         $image = imagecreatefromstring($contents);
         $palette = self::fromGD($image, $backgroundColor);
-        imagedestroy($image);
 
         return $palette;
     }

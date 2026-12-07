@@ -8,9 +8,35 @@ use Assets\Utils\Ffmpeg;
 
 class Asset extends \Lime\Helper {
 
+    protected const ALLOWED_MODES = ['thumbnail', 'bestFit', 'resize', 'fitToWidth', 'fitToHeight'];
+    protected const ALLOWED_MIMES = ['avif', 'gif', 'jpeg', 'png', 'webp', 'bmp'];
+
     protected ?Vips $vips = null;
     protected ?Ffmpeg $ffmpeg = null;
     protected ?string $storage = null;
+
+    protected function normalizeMode(mixed $mode): string {
+        return (\is_string($mode) && \in_array($mode, self::ALLOWED_MODES, true)) ? $mode : 'thumbnail';
+    }
+
+    protected function normalizeMime(mixed $mime): ?string {
+
+        if (!\is_string($mime) || $mime === '') {
+            return null;
+        }
+
+        $mime = \strtolower(\trim($mime));
+
+        if (\str_starts_with($mime, 'image/')) {
+            $mime = \substr($mime, 6);
+        }
+
+        if ($mime === 'jpg') {
+            $mime = 'jpeg';
+        }
+
+        return \in_array($mime, self::ALLOWED_MIMES, true) ? $mime : null;
+    }
 
     protected function initialize() {
 
@@ -37,7 +63,19 @@ class Asset extends \Lime\Helper {
      */
     public function makeAssetLocalAvailable(string $path) {
 
-        $path = \trim($path, '/');
+        $path = \str_replace('\\', '/', \trim($path, "/\\"));
+        $path = \preg_replace('#/+#', '/', $path);
+
+        if ($path === '' || \str_contains($path, "\0")) {
+            return false;
+        }
+
+        foreach (\explode('/', $path) as $segment) {
+            if ($segment === '..' || $segment === '.') {
+                return false;
+            }
+        }
+
         $src = $this->app->path("#uploads:{$path}");
 
         if (!$src && $this->app->fileStorage->fileExists("uploads://{$path}")) {
@@ -48,6 +86,13 @@ class Asset extends \Lime\Helper {
                 $this->app->fileStorage->writeStream("#uploads://{$path}", $stream);
                 $src = $this->app->path("#uploads:{$path}");
             }
+        }
+
+        // $path has no `.`/`..` segments, so $src is inside the uploads folder. It is deliberately not
+        // resolved with realpath(): symlinked folders or files an admin placed there (e.g. a mounted
+        // media share) keep working, and only the filesystem owner can create such links.
+        if (!$src || !\is_file($src)) {
+            return false;
         }
 
         return $src;
@@ -78,13 +123,25 @@ class Asset extends \Lime\Helper {
             'smartcrop' => null
         ], $options);
 
-        \extract($options);
+        $options['mode'] = $this->normalizeMode($options['mode']);
+        $options['mime'] = $this->normalizeMime($options['mime']);
+        $options['quality'] = \max(0, \min(100, \intval($options['quality'])));
+
+        $storage = $options['storage'];
+        $src = $options['src'];
+        $mode = $options['mode'];
+        $mime = $options['mime'];
+        $width = $options['width'];
+        $height = $options['height'];
+        $quality = $options['quality'];
+        $rebuild = $options['rebuild'];
+        $base64 = $options['base64'];
 
         if (!$width && !$height) {
             return ['error' => 'Target width or height parameter is missing'];
         }
 
-        if (!$src) {
+        if (!$src || !\is_string($src)) {
             return ['error' => 'Missing src parameter'];
         }
 
@@ -107,7 +164,8 @@ class Asset extends \Lime\Helper {
         $src = \rawurldecode($src);
 
         // normalize path
-        if (\str_contains($src, '../')) {
+        if (\str_contains($src, '../') || \str_contains($src, '..\\')) {
+            $src = \str_replace('\\', '/', $src);
             $src = \implode('/', \array_filter(\explode('/', $src), fn ($s) => \trim($s, '.')));
         }
 
@@ -126,7 +184,7 @@ class Asset extends \Lime\Helper {
 
     protected function imageByAsset(array $options = [], bool $asPath = false, ?string $hash = null) {
 
-        \extract($options);
+        \extract($options, \EXTR_SKIP);
 
         $asset = null;
 
@@ -153,15 +211,16 @@ class Asset extends \Lime\Helper {
 
     protected function imageByPath(array $options = [], bool $asPath = false, ?string $hash = null) {
 
-        \extract($options);
+        \extract($options, \EXTR_SKIP);
 
         $path = \trim($src, '/');
-        $srcUrl = $this->app->fileStorage->getURL("uploads://{$path}");
         $src = $this->makeAssetLocalAvailable($path);
 
         if (!$src) {
             return false;
         }
+
+        $srcUrl = $this->app->fileStorage->getURL("uploads://{$path}");
 
         $ext = \strtolower(\pathinfo($src, PATHINFO_EXTENSION));
 
@@ -216,15 +275,12 @@ class Asset extends \Lime\Helper {
             return $srcUrl;
         }
 
-        if (!\in_array($mode, ['thumbnail', 'bestFit', 'resize', 'fitToWidth', 'fitToHeight'])) {
-            $mode = 'thumbnail';
-        }
+        $mode = $this->normalizeMode($mode);
+        $quality = \max(0, \min(100, \intval($quality)));
+        $mimeExt = $this->normalizeMime($mime);
 
-        if ($mime && \substr($mime, 0, 6) == 'image/') $mime = \substr($mime, 6);
-        if ($mime === 'jpg') $mime = 'jpeg';
-
-        if ($mime && \in_array($mime, ['avif', 'gif', 'jpeg', 'png', 'webp', 'bmp'])) {
-            $ext = $mime;
+        if ($mimeExt) {
+            $ext = $mimeExt;
             $mime = "image/{$ext}";
         } else {
             $mime = null;
@@ -235,6 +291,10 @@ class Asset extends \Lime\Helper {
         }
 
         $method = $mode;
+
+        if ($hash !== null && !\preg_match('/\A[a-f0-9]{32}_\d+_(?:thumbnail|bestFit|resize|fitToWidth|fitToHeight)\.(?:avif|bmp|gif|jpe?g|png|webp)\z/', $hash)) {
+            $hash = null;
+        }
 
         $hash = $hash ?? \md5(\json_encode($options))."_{$quality}_{$mode}.{$ext}";
         $thumbpath = $storage."/{$hash}";

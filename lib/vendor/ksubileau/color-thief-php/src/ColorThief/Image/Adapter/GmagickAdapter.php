@@ -15,28 +15,31 @@ namespace ColorThief\Image\Adapter;
 
 use ColorThief\Exception\InvalidArgumentException;
 use ColorThief\Exception\NotReadableException;
-use Gmagick;
+use ColorThief\Image\PixelColor;
 
 /**
- * @property ?Gmagick $resource
+ * @internal
  */
 class GmagickAdapter extends AbstractAdapter
 {
+    /** @var \Gmagick|null */
+    protected ?object $resource = null;
+
     public static function isAvailable(): bool
     {
         return extension_loaded('gmagick') && class_exists('Gmagick');
     }
 
-    public function load($resource): AdapterInterface
+    public function load(mixed $resource): AdapterInterface
     {
-        if (!($resource instanceof Gmagick)) {
+        if (!$resource instanceof \Gmagick) {
             throw new InvalidArgumentException('Argument is not an instance of Gmagick.');
         }
 
-        if (Gmagick::COLORSPACE_CMYK == $resource->getImageColorSpace()) {
+        if (\Gmagick::COLORSPACE_CMYK === $resource->getImageColorSpace()) {
             // Leave original object unmodified
             $resource = clone $resource;
-            $resource->setImageColorspace(Gmagick::COLORSPACE_RGB);
+            $resource->setImageColorspace(\Gmagick::COLORSPACE_RGB);
         }
 
         return parent::load($resource);
@@ -44,7 +47,7 @@ class GmagickAdapter extends AbstractAdapter
 
     public function loadFromBinary(string $data): AdapterInterface
     {
-        $resource = new Gmagick();
+        $resource = new \Gmagick();
         try {
             $resource->readImageBlob($data);
         } catch (\GmagickException $e) {
@@ -58,7 +61,7 @@ class GmagickAdapter extends AbstractAdapter
     {
         $resource = null;
         try {
-            $resource = new Gmagick($file);
+            $resource = new \Gmagick($file);
         } catch (\GmagickException $e) {
             throw new NotReadableException("Unable to read image from path ({$file}).", 0, $e);
         }
@@ -66,9 +69,18 @@ class GmagickAdapter extends AbstractAdapter
         return $this->load($resource);
     }
 
+    private function gmagick(): \Gmagick
+    {
+        if (!$this->resource instanceof \Gmagick) {
+            throw new \RuntimeException('No image loaded.');
+        }
+
+        return $this->resource;
+    }
+
     public function destroy(): void
     {
-        if ($this->resource) {
+        if ($this->resource instanceof \Gmagick) {
             $this->resource->clear();
             $this->resource->destroy();
         }
@@ -77,29 +89,35 @@ class GmagickAdapter extends AbstractAdapter
 
     public function getHeight(): int
     {
-        return $this->resource->getimageheight();
+        return $this->gmagick()->getimageheight();
     }
 
     public function getWidth(): int
     {
-        return $this->resource->getimagewidth();
+        return $this->gmagick()->getimagewidth();
     }
 
-    public function getPixelColor(int $x, int $y): \stdClass
+    public function getPixelColor(int $x, int $y): PixelColor
     {
-        $cropped = clone $this->resource;    // No need to modify the original object.
+        $cropped = clone $this->gmagick();    // No need to modify the original object.
+        /** @var \GmagickPixel[] $histogram */
         $histogram = $cropped->cropImage(1, 1, $x, $y)->getImageHistogram();
         $pixel = array_shift($histogram);
 
+        if (!$pixel instanceof \GmagickPixel) {
+            throw new \RuntimeException("Failed to get pixel color at ({$x}, {$y}): empty histogram");
+        }
+
         // Un-normalized values don't give a full range 0-1 alpha channel
         // So we ask for normalized values, and then we un-normalize it ourselves.
+        /** @var array{r: float, g: float, b: float} $colorArray */
         $colorArray = $pixel->getColor(true, true);
-        $color = new \stdClass();
-        $color->red = (int) round($colorArray['r'] * 255);
-        $color->green = (int) round($colorArray['g'] * 255);
-        $color->blue = (int) round($colorArray['b'] * 255);
-        $color->alpha = (int) round($pixel->getcolorvalue(\Gmagick::COLOR_OPACITY) * 127);
 
-        return $color;
+        return new PixelColor(
+            red: (int) round($colorArray['r'] * 255),
+            green: (int) round($colorArray['g'] * 255),
+            blue: (int) round($colorArray['b'] * 255),
+            alpha: (int) (255 - round($pixel->getcolorvalue(\Gmagick::COLOR_OPACITY) * 255)),
+        );
     }
 }

@@ -535,13 +535,23 @@ class i18n extends \Lime\Helper {
     ];
 
     /**
+     * Validate a locale identifier (e.g. "en", "de", "pt-br", "zh_CN").
+     *
+     * @param   mixed $locale
+     * @return  bool
+     */
+    public static function isValidLocale(mixed $locale): bool {
+        return \is_string($locale) && \preg_match('/\A[a-z]{2,3}(?:[_-][a-z0-9]{2,8})*\z/i', $locale) === 1;
+    }
+
+    /**
      * @inherit
      */
     protected function initialize() {
 
         $locale = $this->app->getClientLang();
 
-        if ($locale) {
+        if (self::isValidLocale($locale)) {
             $this->locale = $locale;
         }
     }

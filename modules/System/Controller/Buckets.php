@@ -5,9 +5,37 @@ namespace System\Controller;
 use App\Controller\App;
 use ArrayObject;
 
+/**
+ * Bucket file API (/system/buckets/api/:bucket)
+ *
+ * Optional config (all default to the previous, open behaviour):
+ *
+ *   'buckets' => [
+ *       // allowed upload extensions (falls back to `finder.allowed_uploads`)
+ *       'allowed_uploads' => 'jpg, png, pdf',
+ *       // max size per uploaded file in bytes (0 = unlimited)
+ *       'max_upload_size' => 0,
+ *       // bucket => permission (or list of permissions, any of them grants access; '*' = open)
+ *       'permissions' => ['my-bucket' => 'my/permission'],
+ *       // deny buckets without a permission mapping to everyone except super admins
+ *       'strict' => false,
+ *   ]
+ *
+ * Addons can map their buckets via the `buckets.permissions.collect` event.
+ */
 class Buckets extends App {
 
     protected $root;
+
+    /**
+     * Commands callable via the `cmd` parameter. Subclasses may extend this list.
+     */
+    protected array $commands = ['ls', 'createfolder', 'rename', 'removefiles', 'upload'];
+
+    /**
+     * Commands that may create the bucket folder.
+     */
+    protected array $writeCommands = ['createfolder', 'upload'];
 
     public function api(?string $bucket = null) {
 
@@ -24,19 +52,24 @@ class Buckets extends App {
             return $this->stop(['error' => 'Invalid bucket name'], 412);
         }
 
+        if (!\is_string($cmd) || !\in_array($cmd, $this->commands, true) || !\method_exists($this, $cmd)) {
+            return false;
+        }
+
+        if (!$this->_isBucketAccessAllowed($bucket)) {
+            return $this->stop(['error' => 'Permission denied'], 401);
+        }
+
         $this->root = "uploads://buckets/{$bucket}";
 
-        if (!$this->app->fileStorage->has($this->root)) {
+        // only create the bucket folder when something gets written into it
+        if (\in_array($cmd, $this->writeCommands, true) && !$this->app->fileStorage->has($this->root)) {
             $this->app->fileStorage->createDirectory($this->root);
         }
 
-        if ($this->app->fileStorage->has($this->root) && \in_array($cmd, \get_class_methods($this))){
+        $this->app->response->mime = 'json';
 
-            $this->app->response->mime = 'json';
-            return $this->{$cmd}();
-        }
-
-        return false;
+        return $this->{$cmd}();
     }
 
     protected function ls() {
@@ -94,7 +127,7 @@ class Buckets extends App {
                     'size' => $isDir ? null : $this->app->helper('utils')->formatSize($file->fileSize()),
                     'filesize' => $isDir ? null : $file->fileSize(),
                     'mime' => $mime,
-                    'ext'  => $isDir ? null : \strtolower($pathInfo['extension']),
+                    'ext'  => $isDir ? null : \strtolower($pathInfo['extension'] ?? ''),
                     'lastmodified' => $isDir ? null : \date('d.m.y H:i', $file->lastModified()),
                     'modified' => $isDir ? null : $file->lastModified(),
                 ];
@@ -113,10 +146,10 @@ class Buckets extends App {
 
         if ($path === false) return false;
 
-        $name = $this->param('name', false);
+        $name = $this->_normalizeItemName($this->param('name', false));
         $ret  = false;
 
-        if ($name && $this->_isValidItemName($name)) {
+        if ($name !== false && $this->_isValidItemName($name)) {
             $target = $this->_bucketPath(\trim($path ? "{$path}/{$name}" : $name, '/'));
 
             try {
@@ -136,23 +169,21 @@ class Buckets extends App {
         if ($path === false) return false;
         if ($path === '') return \json_encode(['success' => false]);
 
-        $name = $this->param('name', false);
+        $name = $this->_normalizeItemName($this->param('name', false));
         $success = false;
 
-        if (!$this->_isValidItemName($name)) {
+        if ($name === false || !$this->_isValidItemName($name)) {
             return $this->stop(['error' => 'Invalid file name'], 412);
         }
 
         $source = $this->_bucketPath($path);
+        $isFile = $this->app->fileStorage->fileExists($source);
 
-        if (
-            !$this->app->fileStorage->fileExists($source) &&
-            !$this->app->fileStorage->directoryExists($source)
-        ) {
+        if (!$isFile && !$this->app->fileStorage->directoryExists($source)) {
             return \json_encode(['success' => false]);
         }
 
-        if ($this->app->fileStorage->fileExists($source) && !$this->_isFileTypeAllowed($name)) {
+        if ($isFile && !$this->_isFileTypeAllowed($name)) {
             return \json_encode(['success' => false]);
         }
 
@@ -161,6 +192,12 @@ class Buckets extends App {
         $target = $this->_bucketPath($targetPath);
 
         try {
+
+            // files renamed to .svg/.svgz must pass the same sanitization as uploads
+            if ($isFile && $this->_isSvgName($name) && !$this->_sanitizeStoredSvg($source)) {
+                return \json_encode(['success' => false]);
+            }
+
             $this->app->fileStorage->move($source, $target);
             $success = true;
         } catch (\Throwable $e) {
@@ -204,70 +241,132 @@ class Buckets extends App {
 
         $files      = $_FILES['files'] ?? [];
         $targetpath = $this->_bucketPath($path);
+        $tmpdir     = $this->app->path('#tmp:') ?: \sys_get_temp_dir();
+        $maxSize    = (int)$this->app->retrieve('buckets/max_upload_size', 0);
         $uploaded   = [];
         $failed     = [];
 
-        // absolute paths for hook
-        $_uploaded  = [];
-        $_failed    = [];
-
         $finfo = \finfo_open(FILEINFO_MIME_TYPE);
 
-        if (isset($files['name']) && $this->app->fileStorage->has($targetpath)) {
+        if (isset($files['name']) && \is_array($files['name']) && $this->app->fileStorage->has($targetpath)) {
 
             $count = \count($files['name']);
 
             for ($i = 0; $i < $count; $i++) {
 
-                // clean filename
-                $clean = \preg_replace('/[^a-zA-Z0-9-_\.]/','', \str_replace(' ', '-', $files['name'][$i]));
-                $_file = $this->app->path('#tmp:').'/'.$files['name'][$i];
-                $_mime = null;
+                $name  = (string)$files['name'][$i];
+                $error = $files['error'][$i] ?? \UPLOAD_ERR_NO_FILE;
+                $clean = $this->_cleanUploadName($name);
+                $mime  = null;
 
-                if (!$files['error'][$i] && $finfo) {
-                    $_mime = \finfo_file($finfo, $files['tmp_name'][$i]);
-                    $_mime = $_mime ?: null;
+                if ($error) {
+                    $failed[] = ['file' => $name, 'error' => $error];
+                    continue;
                 }
 
-                if (!$files['error'][$i] && $this->_isFileTypeAllowed($clean, $_mime) && \move_uploaded_file($files['tmp_name'][$i], $_file)) {
+                if ($finfo) {
+                    $mime = \finfo_file($finfo, $files['tmp_name'][$i]) ?: null;
+                }
 
-                    if (\preg_match('/\.svg$/i', $clean) && !\SVGSanitizer::sanitizeFile($_file)) {
-                        @unlink($_file);
-                        $failed[]  = ['file' => $files['name'][$i], 'error' => 'SVG sanitization failed'];
-                        $_failed[] = $_file;
+                if ($clean === '' || !$this->_isFileTypeAllowed($clean, $mime)) {
+                    $failed[] = ['file' => $name, 'error' => 'File type not allowed'];
+                    continue;
+                }
+
+                if ($maxSize > 0 && (int)($files['size'][$i] ?? 0) > $maxSize) {
+                    $failed[] = ['file' => $name, 'error' => 'File size exceeds limit'];
+                    continue;
+                }
+
+                // never derive local paths from the client filename
+                $tmpfile = \tempnam($tmpdir, 'bucket-');
+
+                if ($tmpfile === false) {
+                    $failed[] = ['file' => $name, 'error' => 'Upload failed'];
+                    continue;
+                }
+
+                try {
+
+                    if (!\move_uploaded_file($files['tmp_name'][$i], $tmpfile)) {
+                        $failed[] = ['file' => $name, 'error' => 'Upload failed'];
                         continue;
                     }
 
-                    $uploaded[]  = $files['name'][$i];
-                    $_uploaded[] = $_file;
+                    if (($this->_isSvgName($clean) || $mime === 'image/svg+xml') && !\SVGSanitizer::sanitizeFile($tmpfile)) {
+                        $failed[] = ['file' => $name, 'error' => 'SVG sanitization failed'];
+                        continue;
+                    }
+
+                    $stream = \fopen($tmpfile, 'r');
 
                     try {
-
-                        $opts  = [
-                            'mimetype' => $_mime ?: ($finfo ? \finfo_file($finfo, $_file) : null)
-                        ];
-
-                        $stream = \fopen($_file, 'r+');
-                        $this->app->fileStorage->writeStream($targetpath.'/'.$clean, $stream, $opts);
-
+                        $this->app->fileStorage->writeStream("{$targetpath}/{$clean}", $stream, [
+                            'mimetype' => $mime ?: ($finfo ? (\finfo_file($finfo, $tmpfile) ?: null) : null)
+                        ]);
+                    } finally {
                         if (\is_resource($stream)) {
                             \fclose($stream);
                         }
-
-                        \unlink($_file);
-
-                    } catch (\Throwable $exception) {
-                        continue;
                     }
 
-                } else {
-                    $failed[]  = ['file' => $files['name'][$i], 'error' => $files['error'][$i] ?: 'File type not allowed'];
-                    $_failed[] = $_file;
+                    $uploaded[] = $name;
+
+                } catch (\Throwable $exception) {
+                    $failed[] = ['file' => $name, 'error' => 'Upload failed'];
+                } finally {
+                    if (\is_file($tmpfile)) {
+                        @\unlink($tmpfile);
+                    }
                 }
             }
         }
 
         return \json_encode(['uploaded' => $uploaded, 'failed' => $failed]);
+    }
+
+    protected function _isBucketAccessAllowed(string $bucket): bool {
+
+        $permissions = new ArrayObject([]);
+
+        $this->app->trigger('buckets.permissions.collect', [$permissions]);
+
+        // config mappings take precedence over addon defaults
+        foreach ((array)$this->app->retrieve('buckets/permissions', []) as $name => $permission) {
+            $permissions[$name] = $permission;
+        }
+
+        // bucket names are matched case-insensitively: `Layout-Components` must not bypass the
+        // `layout-components` mapping (it is the same folder on case-insensitive filesystems)
+        $byName = [];
+
+        foreach ($permissions as $name => $permission) {
+            $byName[\strtolower((string)$name)] = $permission;
+        }
+
+        $required = $byName[\strtolower($bucket)] ?? null;
+
+        if ($required === '*') {
+            return true;
+        }
+
+        if ($required === null || $required === '' || $required === []) {
+            return !$this->app->retrieve('buckets/strict', false) || $this->helper('acl')->isSuperAdmin();
+        }
+
+        foreach ((array)$required as $permission) {
+
+            // '*' in a list opens the bucket, like a plain '*'
+            if ($permission === '*') {
+                return true;
+            }
+
+            if (\is_string($permission) && $permission !== '' && $this->isAllowed($permission)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     protected function _getPathParameter() {
@@ -315,6 +414,26 @@ class Buckets extends App {
         return $path !== '' ? "{$this->root}/{$path}" : $this->root;
     }
 
+    /**
+     * Trim whitespace and strip trailing dots/spaces, which Windows drops
+     * from file names (e.g. "file.php." would be stored as "file.php").
+     */
+    protected function _normalizeItemName(mixed $name): string|false {
+
+        if (!\is_string($name)) {
+            return false;
+        }
+
+        return \rtrim(\trim($name), " .\t\n\r\0\x0B");
+    }
+
+    protected function _cleanUploadName(string $name): string {
+
+        $clean = (string)\preg_replace('/[^a-zA-Z0-9-_\.]/','', \str_replace(' ', '-', $name));
+
+        return \rtrim($clean, '.');
+    }
+
     protected function _isValidItemName(mixed $name): bool {
 
         if (!\is_string($name)) {
@@ -334,15 +453,36 @@ class Buckets extends App {
         return !\preg_match('/[\/\\\\:*?"<>|]/', $name);
     }
 
+    protected function _isSvgName(string $name): bool {
+        return (bool)\preg_match('/\.svgz?$/i', $name);
+    }
+
+    protected function _sanitizeStoredSvg(string $path): bool {
+
+        $contents = $this->app->fileStorage->read($path);
+        $clean = \SVGSanitizer::sanitizeContents($contents);
+
+        if (!\is_string($clean)) {
+            return false;
+        }
+
+        if ($clean !== $contents) {
+            $this->app->fileStorage->write($path, $clean);
+        }
+
+        return true;
+    }
+
     protected function _isFileTypeAllowed($file, ?string $mime = null): bool {
 
-        $allowed = $this->app->retrieve('finder.allowed_uploads', '*');
-        $extension = \strtolower(\pathinfo((string)$file, PATHINFO_EXTENSION));
+        $file = \rtrim(\trim((string)$file), " .\t\n\r\0\x0B");
+        $allowed = $this->app->retrieve('buckets/allowed_uploads', $this->app->retrieve('finder.allowed_uploads', '*'));
+        $extension = \strtolower(\pathinfo($file, PATHINFO_EXTENSION));
         $forbiddenExtensions = [
             'bat', 'exe', 'sh',
             'php', 'php3', 'php4', 'php5', 'php7', 'php8',
             'phar', 'phtml', 'phps', 'pht', 'shtml',
-            'htm', 'html', 'xhtml', 'htaccess',
+            'htm', 'html', 'xht', 'xhtm', 'xhtml', 'htaccess',
         ];
 
         if (\in_array($extension, $forbiddenExtensions, true)) {
@@ -353,15 +493,15 @@ class Buckets extends App {
             return false;
         }
 
-        $allowed = \is_array($allowed) ? $allowed : \trim($allowed);
+        $allowed = \is_array($allowed) ? $allowed : \trim((string)$allowed);
 
         if ($allowed == '*') {
             return true;
         }
 
-        $allowed = \str_replace([' ', ','], ['', '|'], \preg_quote(\is_array($allowed) ? \implode(',', $allowed) : $allowed));
+        $allowed = \str_replace([' ', ','], ['', '|'], \preg_quote(\is_array($allowed) ? \implode(',', $allowed) : $allowed, '/'));
 
-        return \preg_match("/\.({$allowed})$/i", $file);
+        return (bool)\preg_match("/\.({$allowed})$/i", $file);
     }
 
     protected function _isMimeTypeAllowed(?string $mime): bool {

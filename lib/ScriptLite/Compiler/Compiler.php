@@ -536,7 +536,10 @@ final class Compiler
 
         // Handle rest element
         if ($restName !== null && $isArray) {
+            // [...src].slice(n): the rest is always an array, also for strings (`const [a, ...r] = "abc"`)
+            $this->emit(OpCode::MakeArray, 0);
             $this->emit(OpCode::GetLocal, $srcName);
+            $this->emit(OpCode::ArraySpread);
             $this->emit(OpCode::GetNamedProperty, $this->addName('slice'));
             $this->emit(OpCode::Const, $this->addConstant((float) count($bindings)));
             $this->emit(OpCode::Call, 1);

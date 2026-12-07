@@ -68,7 +68,9 @@ class Csrf extends \Lime\Helper {
 
         $token = $this->app->helper('session')->read("app.csrf.token.{$key}", null);
 
-        if (!$token || $generate) {
+        // a stored token that no longer verifies (e.g. the instance sec-key was set by the installer
+        // after the token was issued) would fail every check - replace it instead of handing it out again
+        if (!$token || $generate || !$this->isValid($key, $token, true)) {
             $token = $this->generateToken($key, $expire);
         }
 

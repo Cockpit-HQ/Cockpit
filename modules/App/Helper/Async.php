@@ -14,6 +14,19 @@ use Symfony\Component\Process\PhpExecutableFinder;
  *    sleep(10);
  *    file_put_contents(COCKPIT_DIR."/debug.txt", $test);
  * ', ['test' => 222]);
+ *
+ * Config:
+ *
+ * 'async' => [
+ *     // PHP CLI binary used to run workers (default: auto-detected)
+ *     'php' => '/usr/bin/php',
+ *
+ *     // Base URL the HTTP fallback (used when exec or a PHP CLI binary is not available) calls to start
+ *     // workers. Only scheme, host and port are used, the path is derived from the install location.
+ *     // Defaults to the URL of the current request, which can't be reached behind port mappings (Docker)
+ *     // or HTTPS-only setups. https:// URLs are called via TLS (with certificate verification).
+ *     'url' => 'http://127.0.0.1',
+ * ]
  */
 
 class Async extends \Lime\Helper {
@@ -45,6 +58,12 @@ class Async extends \Lime\Helper {
         $processId = \uniqid('worker').'-'.(\time() + $maxTime);
         $fs = $this->app->helper('fs');
 
+        // secret for the HTTP fallback: the worker stores only its hash
+        $token = \bin2hex(\random_bytes(32));
+        $tokenHash = \var_export(\hash('sha256', $token), true);
+
+        $this->cleanupExpiredWorkers();
+
         if ($path = $this->app->path($script)) {
             $script = \file_get_contents($path);
         }
@@ -66,7 +85,22 @@ $envAppVars = [
 
 $script = "<?php
 
-if (isset(\$_GET['async'])) {
+// started via HTTP (fallback when exec is not available)?
+// exec runs (php or php-cgi) carry no request data, web requests always do
+if (PHP_SAPI !== 'cli' && (isset(\$_SERVER['REQUEST_METHOD']) || isset(\$_SERVER['REQUEST_URI']) || isset(\$_SERVER['GATEWAY_INTERFACE']))) {
+
+    // only the request sent by the async helper may run this worker
+    \$token = \$_POST['token'] ?? null;
+
+    if (!is_string(\$token) || !hash_equals({$tokenHash}, hash('sha256', \$token))) {
+        http_response_code(403);
+        exit;
+    }
+
+    unset(\$token);
+
+    // the caller disconnects right after sending the request
+    ignore_user_abort(true);
     session_write_close();
 }
 
@@ -105,9 +139,43 @@ extract(".\var_export($params, true).");
         $fs->write($file, $script);
         $scriptfile = $this->app->path($file);
 
-        $this->execInBackground($scriptfile);
+        $this->execInBackground($scriptfile, $token);
 
         return $processId;
+    }
+
+    /**
+     * Delete worker scripts that expired more than an hour ago
+     * (left behind e.g. when a worker was never started or crashed).
+     * The grace period keeps `finished()` reporting 'timeout' to pollers.
+     *
+     * @return void
+     */
+    protected function cleanupExpiredWorkers() {
+
+        $dir = $this->app->path('#storage:tmp/async');
+
+        if (!$dir) {
+            return;
+        }
+
+        $expiredBefore = \time() - 3600;
+
+        foreach (\glob("{$dir}/worker*-*.php") ?: [] as $file) {
+
+            $expires = \explode('-', \basename($file, '.php'))[1] ?? '';
+
+            if (!\ctype_digit($expires) || (int)$expires >= $expiredBefore) {
+                continue;
+            }
+
+            // the debug error handler turns warnings into exceptions (even with @),
+            // e.g. when a concurrent request already removed the file
+            try {
+                @\unlink($file);
+            } catch (\Throwable $e) {
+            }
+        }
     }
 
     /**
@@ -143,29 +211,49 @@ extract(".\var_export($params, true).");
      * Execute a script in the background.
      *
      * @param string $scriptfile The script file to execute.
+     * @param string|null $token Secret the worker requires when started via HTTP.
      * @return void
      */
-    protected function execInBackground($scriptfile) {
+    protected function execInBackground($scriptfile, $token = null) {
 
         if (!$this->isExecAvailable()) {
 
             // fire and forget calling script
-            $url   = $this->app->pathToUrl($scriptfile, true).'?async=true';
-            $parts = \parse_url($url);
-            $fp    = \fsockopen($parts['host'], isset($parts['port']) ? $parts['port']:80, $errno, $errstr, 30);
-            $out   = '';
+            $endpoint = $this->getWorkerEndpoint($scriptfile);
 
-            if ($fp) {
-                $out = "POST ".$parts['path']." HTTP/1.1\r\n";
-                $out.= "Host: ".$parts['host']."\r\n";
-                $out.= "Content-Type: application/x-www-form-urlencoded\r\n";
-                $out.= "Content-Length: ".\strlen($parts['query'])."\r\n";
-                $out.= "Connection: Close\r\n\r\n";
-                if (isset($parts['query'])) $out.= $parts['query'];
+            if (!$endpoint) {
+                return;
             }
 
-            \fwrite($fp, $out);
-            \fclose($fp);
+            $body = \http_build_query(['async' => 1, 'token' => (string)$token]);
+
+            $out = "POST {$endpoint['path']}?async=1 HTTP/1.1\r\n";
+            $out.= "Host: {$endpoint['hostHeader']}\r\n";
+            $out.= "Content-Type: application/x-www-form-urlencoded\r\n";
+            $out.= "Content-Length: ".\strlen($body)."\r\n";
+            $out.= "Connection: Close\r\n\r\n";
+            $out.= $body;
+
+            // fire and forget: a failed connection must not break the calling request
+            // (the debug error handler turns warnings into exceptions, even with @)
+            try {
+
+                $fp = @\fsockopen(($endpoint['secure'] ? 'ssl://' : '').$endpoint['host'], $endpoint['port'], $errno, $errstr, 30);
+
+                if ($fp) {
+
+                    \fwrite($fp, $out);
+
+                    if ($endpoint['secure']) {
+                        $this->drainTlsSocket($fp);
+                    }
+
+                    \fclose($fp);
+                }
+
+            } catch (\Throwable $e) {
+            }
+
             return;
         }
 
@@ -175,6 +263,91 @@ extract(".\var_export($params, true).");
             \pclose(\popen("start /B ". $cmd, "r"));
         } else {
             \exec($cmd . " > /dev/null &");
+        }
+    }
+
+    /**
+     * Resolve where the HTTP fallback sends the worker request.
+     *
+     * Uses the `async/url` config if it is a valid http(s) URL, otherwise the URL of the current request
+     * (always called via plain HTTP, as before).
+     *
+     * @param string $scriptfile The worker script file.
+     * @return array|null ['secure' => bool, 'host' => string, 'port' => int, 'hostHeader' => string, 'path' => string]
+     */
+    protected function getWorkerEndpoint($scriptfile) {
+
+        $base  = $this->app->retrieve('async/url');
+        $parts = (\is_string($base) && \trim($base) !== '') ? \parse_url(\trim($base)) : false;
+
+        if ($parts && !empty($parts['host']) && \in_array(\strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)) {
+
+            $secure = \strtolower($parts['scheme']) === 'https';
+            $path   = $this->app->pathToUrl($scriptfile);
+
+        } else {
+
+            $url    = $this->app->pathToUrl($scriptfile, true);
+            $parts  = $url ? \parse_url($url) : false;
+            $secure = false;
+            $path   = $parts['path'] ?? '/';
+        }
+
+        if (!$parts || empty($parts['host']) || !$path) {
+            return null;
+        }
+
+        return [
+            'secure'     => $secure,
+            'host'       => $parts['host'],
+            'port'       => (int)($parts['port'] ?? ($secure ? 443 : 80)),
+            'hostHeader' => $parts['host'].(isset($parts['port']) ? ":{$parts['port']}" : ''),
+            'path'       => $path,
+        ];
+    }
+
+    /**
+     * Read (and discard) what a TLS 1.3 server sends right after the handshake (session tickets).
+     *
+     * Closing a socket with unread data makes the kernel reset the connection, and the server then drops
+     * the request it has not read yet. Waits at most $timeout seconds and stops as soon as nothing more
+     * arrives, the response starts or the connection is closed.
+     *
+     * @param resource $fp
+     * @param float $timeout
+     * @return void
+     */
+    protected function drainTlsSocket($fp, $timeout = 0.3) {
+
+        $protocol = \stream_get_meta_data($fp)['crypto']['protocol'] ?? '';
+
+        // nothing is sent after the handshake before TLS 1.3
+        if (\in_array($protocol, ['SSLv3', 'TLSv1', 'TLSv1.1', 'TLSv1.2'], true)) {
+            return;
+        }
+
+        \stream_set_blocking($fp, false);
+
+        $until = \microtime(true) + $timeout;
+        $wait  = $timeout;
+
+        while ($wait > 0) {
+
+            $read = [$fp];
+            $write = $except = null;
+
+            if (!\stream_select($read, $write, $except, 0, (int)($wait * 1000000))) {
+                break; // nothing (more) arrived
+            }
+
+            $data = \fread($fp, 8192);
+
+            if ($data === false || $data !== '' || \feof($fp)) {
+                break; // error, response started or connection closed
+            }
+
+            // session tickets processed: wait briefly for more records, never past the deadline
+            $wait = \min(0.02, $until - \microtime(true));
         }
     }
 

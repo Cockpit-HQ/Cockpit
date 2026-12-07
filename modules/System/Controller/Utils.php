@@ -22,8 +22,26 @@ class Utils extends App {
         $this->hasValidCsrfToken(true);
 
         $users = [];
-        $limit = $this->param('limit:int', 50);
-        $revisions = $this->app->helper('revisions')->getList($oid, $limit);
+        $limit = \max(1, \min(100, $this->param('limit:int', 50)));
+        $revisions = $this->app->helper('revisions')->getList((string)$oid, $limit);
+
+        if (!$this->helper('acl')->isSuperAdmin() && \count($revisions)) {
+
+            $authorized = [];
+
+            foreach ($revisions as $rev) {
+
+                if ($this->isRevisionAuthorized($rev)) {
+                    $authorized[] = $rev;
+                }
+            }
+
+            if (!\count($authorized)) {
+                return $this->stop(403);
+            }
+
+            $revisions = $authorized;
+        }
 
         foreach ($revisions as &$rev) {
 
@@ -47,6 +65,31 @@ class Utils extends App {
 
         return $revisions;
 
+    }
+
+    protected function isRevisionAuthorized(array $revision): bool {
+
+        if ($this->helper('acl')->isSuperAdmin()) {
+            return true;
+        }
+
+        $meta = $revision['meta'] ?? null;
+        $allowed = false;
+
+        if (\is_string($meta)) {
+            if (\str_starts_with($meta, 'content/')) {
+                $model = \substr($meta, 8);
+                if ($model !== '') {
+                    $allowed = $this->isAllowed("content/{$model}/read");
+                }
+            } elseif ($meta === 'pages') {
+                $allowed = $this->isAllowed('pages/manage');
+            }
+        }
+
+        $this->app->trigger('system.revisions.authorize', [$revision, &$allowed, $this->user]);
+
+        return (bool)$allowed;
     }
 
     public function verifyUser() {
@@ -98,6 +141,8 @@ class Utils extends App {
 
     public function flushCache() {
 
+        $this->hasValidCsrfToken(true);
+
         if (!$this->helper('acl')->isSuperAdmin()) {
             return $this->stop(401);
         }
@@ -108,6 +153,8 @@ class Utils extends App {
     }
 
     public function resetOpcache() {
+
+        $this->hasValidCsrfToken(true);
 
         if (!$this->helper('acl')->isSuperAdmin() || !$this->helper('spaces')->isMaster()) {
             return $this->stop(401);

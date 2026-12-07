@@ -130,6 +130,10 @@ final class JSObject implements \ArrayAccess, Countable, IteratorAggregate
 
     public function offsetExists(mixed $offset): bool
     {
+        if (!is_string($offset) && !is_int($offset)) {
+            $offset = Ops::toPropertyKey($offset);
+        }
+
         // Fast path: no prototype chain
         if ($this->prototype === null) {
             return array_key_exists($offset, $this->properties);
@@ -145,11 +149,24 @@ final class JSObject implements \ArrayAccess, Countable, IteratorAggregate
         return false;
     }
 
-    public function offsetGet(mixed $offset): mixed
+    /**
+     * Returned by reference so writes through nested members reach the stored value
+     * (o.a.b[1] = 7, o.a.list.push(x), g[k].push(v) with g an object). A missing key yields a
+     * detached null, so reading never creates a property.
+     */
+    public function &offsetGet(mixed $offset): mixed
     {
+        if (!is_string($offset) && !is_int($offset)) {
+            $offset = Ops::toPropertyKey($offset);
+        }
+
         // Fast path: no prototype chain (common case for data objects & object literals)
         if ($this->prototype === null) {
-            return $this->properties[$offset] ?? null;
+            if (array_key_exists($offset, $this->properties)) {
+                return $this->properties[$offset];
+            }
+            $missing = null;
+            return $missing;
         }
 
         $key = (string) $offset;
@@ -159,17 +176,18 @@ final class JSObject implements \ArrayAccess, Countable, IteratorAggregate
             }
         }
 
-        return null;
+        $missing = null;
+        return $missing;
     }
 
     public function offsetSet(mixed $offset, mixed $value): void
     {
-        $this->set((string) $offset, $value);
+        $this->set(Ops::toPropertyKey($offset), $value);
     }
 
     public function offsetUnset(mixed $offset): void
     {
-        $this->delete((string) $offset);
+        $this->delete(Ops::toPropertyKey($offset));
     }
 
     public function count(): int

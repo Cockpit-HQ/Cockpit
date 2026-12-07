@@ -1098,21 +1098,37 @@ class App implements \ArrayAccess {
         $context = \compact('action', 'params');
         $controller = new $class($this, $context);
 
-        if (!\method_exists($controller, $action)) {
+        $isPublicAction = false;
+
+        // `_`-prefixed methods (`__construct`, `__call`, internal helpers) are never routable actions,
+        // but the name may still be a valid `__catchall` argument (e.g. a Detektivo index named `_posts`)
+        if (!\str_starts_with($action, '_') && \method_exists($controller, $action)) {
+            $method = new \ReflectionMethod($controller, $action);
+            $isPublicAction = $method->isPublic()
+                && !$method->isStatic()
+                && !$method->isAbstract()
+                && $method->getDeclaringClass()->getName() !== AppAware::class;
+        }
+
+        if (!$isPublicAction) {
 
             if (\method_exists($controller, '__catchall')) {
 
-                \array_unshift($params, $action);
-                $action = '__catchall';
+                $catchall = new \ReflectionMethod($controller, '__catchall');
+
+                if ($catchall->isPublic() && !$catchall->isStatic() && !$catchall->isAbstract()) {
+                    \array_unshift($params, $action);
+                    $action = '__catchall';
+                } else {
+                    return false;
+                }
 
             } else {
                 return false;
             }
         }
 
-        return \is_callable([$controller, $action])
-                ? \call_user_func_array([$controller,$action], $params)
-                : false;
+        return \call_user_func_array([$controller, $action], $params);
     }
 
     /**
