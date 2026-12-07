@@ -35,7 +35,7 @@
         "ext-pdo": "*",
         "ext-pdo_sqlite": "*",
         "ext-zip": "*",
-        "phpmailer/phpmailer": "^6.4",
+        "phpmailer/phpmailer": "^7.4.1",
         "guzzlehttp/guzzle": "^7.4.5",
         "claviska/simpleimage": "^4.0",
         "ksubileau/color-thief-php": "^3.0",
