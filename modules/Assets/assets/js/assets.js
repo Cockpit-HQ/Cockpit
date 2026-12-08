@@ -48,9 +48,9 @@ App.on('field-richtext-link-sources', evt => {
 
 App.utils.$interpolate.fns.$image = function (asset, w = 25, h = 25, mode = 'bestFit', q = 80) {
 
-    if (!asset || !asset.type || asset.type !== 'image') return '';
+    if (!asset || !asset._id || asset.type !== 'image') return '';
 
-    return `<display-image class="kiss-display-inline-block" src="${asset._id}" w="${w}" h="${h}" mode="${mode}" q="${q}" style="vertical-align: middle;"></display-image>`;
+    return `<display-image class="kiss-display-inline-block" src="${App.utils.escape(asset._id)}" w="${App.utils.escape(w)}" h="${App.utils.escape(h)}" mode="${App.utils.escape(mode)}" q="${App.utils.escape(q)}" style="vertical-align: middle;"></display-image>`;
 };
 
 App.utils.selectAsset = function (callback, filter = null) {

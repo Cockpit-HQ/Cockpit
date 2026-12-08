@@ -39,65 +39,6 @@ function ensureWritableStorageFolder($path) {
     }
 }
 
-function writePhpFileAtomic(string $file, string $content): bool {
-
-    $tmpFile = $file.'.'.bin2hex(random_bytes(6)).'.tmp';
-
-    if (@file_put_contents($tmpFile, $content) === false) {
-        return false;
-    }
-
-    @chmod($tmpFile, 0640);
-
-    if (!@rename($tmpFile, $file)) {
-        @unlink($tmpFile);
-        return false;
-    }
-
-    return true;
-}
-
-/**
- * Make sure the instance doesn't run with the public default sec-key.
- *
- * - no config/config.php yet: create it with a random sec-key
- * - config/config.php exists (e.g. shipped by a Docker image) but sets no custom sec-key,
- *   or config/ is not writable: store a random key in storage/data/sec-key.php (picked up by bootstrap.php)
- *
- * @return bool True if the instance has a non-default sec-key afterwards.
- */
-function ensureInstanceSecKey(Lime\App $app, string $envDir): bool {
-
-    if ($app->retrieve('sec-key') !== Cockpit::DEFAULT_SEC_KEY) {
-        return true;
-    }
-
-    $secKey = bin2hex(random_bytes(32));
-    $configDir = $envDir.'/config';
-    $configFile = $configDir.'/config.php';
-
-    if (!file_exists($configFile)) {
-
-        if (!is_dir($configDir)) {
-            @mkdir($configDir, 0755, true);
-        }
-
-        if (is_dir($configDir) && is_writable($configDir) && writePhpFileAtomic($configFile, "<?php\n\nreturn [\n    'sec-key' => '{$secKey}',\n];\n")) {
-            $app->set('sec-key', $secKey);
-            return true;
-        }
-    }
-
-    $dataDir = rtrim((string)$app->retrieve('paths/#storage', $envDir.'/storage'), '/').'/data';
-
-    if (is_dir($dataDir) && is_writable($dataDir) && writePhpFileAtomic($dataDir.'/sec-key.php', "<?php\n\nreturn '{$secKey}';\n")) {
-        $app->set('sec-key', $secKey);
-        return true;
-    }
-
-    return false;
-}
-
 // misc checks
 $checks = [
     'Php version >= 8.3.0'                               => (version_compare(PHP_VERSION, '8.3.0') >= 0),
@@ -144,7 +85,7 @@ if (isset($_GET['space']) && $_GET['space'] !== '') {
 
 $showForm = false;
 $installed = false;
-$secKeyGenerated = true;
+$usesDefaultSecKey = false;
 $formValues = [
     'user' => 'admin',
     'name' => 'Admin',
@@ -161,6 +102,8 @@ if (!count($failed)) {
     $app = Cockpit::instance($APP_SPACE_DIR, [
         'app_space' => $APP_SPACE
     ]);
+
+    $usesDefaultSecKey = ($app->retrieve('sec-key') === Cockpit::DEFAULT_SEC_KEY);
 
     try {
 
@@ -219,8 +162,6 @@ if (!count($failed)) {
                     '_modified' => $created,
                     '_created' => $created
                 ];
-
-                $secKeyGenerated = ensureInstanceSecKey($app, $APP_SPACE_DIR);
 
                 $app->dataStorage->save('system/users', $user);
                 $app->trigger('app.system.install');
@@ -386,11 +327,16 @@ $formAction = '?'.($APP_SPACE ? "space={$APP_SPACE}" : '');
                         <div><icon class="kiss-color-muted kiss-margin-right" size="larger">mail</icon><?=htmlspecialchars($formValues['email'], ENT_QUOTES, 'UTF-8')?></div>
                     </kiss-card>
 
-                    <?php if (!$secKeyGenerated): ?>
-                    <div class="kiss-margin kiss-color-danger">
-                        Cockpit could not store a random security key (neither <code>config/</code> nor <code>storage/data/</code> is writable)
-                        and runs with the public default key. Please set a custom <code>sec-key</code> in <code>config/config.php</code>.
-                    </div>
+                    <?php if ($usesDefaultSecKey): ?>
+                    <kiss-card class="kiss-padding kiss-bgcolor-contrast kiss-margin kiss-size-small" theme="bordered">
+                        <div class="kiss-flex kiss-flex-middle kiss-color-warning kiss-text-bold kiss-margin-xsmall-bottom">
+                            <icon class="kiss-margin-small-right">warning</icon>
+                            Security notice
+                        </div>
+                        <div class="kiss-color-muted">
+                            This instance is using the default <code>sec-key</code>. Please set a custom random <code>sec-key</code> in <code>config/config.php</code> before using Cockpit in production.
+                        </div>
+                    </kiss-card>
                     <?php endif; ?>
 
                     <div class="kiss-margin-large-bottom kiss-color-muted">
