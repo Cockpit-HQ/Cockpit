@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## 2.14.2 (2026-12-08)
 
 - Upgrade TipTap to v3.32.1
 - Richtext: fix spurious update on load, linkifyjs duplicate init warnings, and dropped custom link schemes
