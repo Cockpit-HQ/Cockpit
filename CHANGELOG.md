@@ -14,7 +14,7 @@
 - `.htaccess` & Docker: block PHP under `storage/`, SQLite WAL/SHM/journal and `.idx` files, trailing-path PHP execution, enable `mod_headers` (also in the Apache image), and add SVG/XML sandbox CSP, also for any other XML/HTML content type served from `storage/` (Apache & FrankenPHP)
 - Lime: block magic/underscore/protected controller actions in `Lime\App::invoke()`; such names still reach `__catchall` (e.g. Detektivo indexes like `_posts`)
 - i18n: validate locale identifiers and enforce `realpath` containment on translation loading and user saves
-- Install & Spaces: auto-generate random `sec-key` in `config/config.php` (or `storage/data/sec-key.php` if `config/config.php` already exists, e.g. Docker images), write `storage/data/.htaccess`, and validate space names as a single path segment (dotted names like `example.com` and symlinked space folders keep working; removing a symlinked space only removes the link)
+- Install & Spaces: display a security notice during installation when the default `sec-key` is in use, write `storage/data/.htaccess`, and validate space names as a single path segment (dotted names like `example.com` and symlinked space folders keep working; removing a symlinked space only removes the link)
 - CSRF: replace stored tokens that no longer verify (e.g. after the installer set a new `sec-key`) instead of failing every login
 - Spaces: remove `DotEnv` expansion from DB connection tests, require `mongodb://` URIs, and fix the `datastorage` pre-check
 - API keys: require `POST` + CSRF on `Api::save()` and block non-super-admins from managing or listing `admin`-role keys

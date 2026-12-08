@@ -33,13 +33,25 @@ customElements.define('display-image', class extends HTMLElement {
             return;
         }
 
-        this.innerHTML = `<canvas width="${w}" height="${h}" style="vertical-align: middle;background-repeat: no-repeat;background-position: 50% 50%; background-size: contain"></canvas>`;
+        const canvas = document.createElement('canvas');
+        const width = parseInt(w, 10);
+        const height = parseInt(h, 10);
+
+        if (!Number.isNaN(width) && width > 0) canvas.width = width;
+        if (!Number.isNaN(height) && height > 0) canvas.height = height;
+
+        canvas.style.verticalAlign = 'middle';
+        canvas.style.backgroundRepeat = 'no-repeat';
+        canvas.style.backgroundPosition = '50% 50%';
+        canvas.style.backgroundSize = 'contain';
+
+        this.replaceChildren(canvas);
 
         let img = new Image(),
-            uri = App.route(`/assets/thumbnail?src=${src}&m=${mode}&mime=auto&w=${w}&h=${h}`);
+            uri = App.route(`/assets/thumbnail?src=${encodeURIComponent(src)}&m=${encodeURIComponent(mode)}&mime=auto&w=${encodeURIComponent(w)}&h=${encodeURIComponent(h)}`);
 
         img.onload = () => {
-            this.querySelector('canvas').style.backgroundImage = `url(${uri})`;
+            canvas.style.backgroundImage = `url("${uri.replace(/"/g, '%22')}")`;
         };
 
         img.src = uri;

@@ -23,7 +23,7 @@ export default {
         },
         render(value, field, context) {
 
-            if (!value) {
+            if (!value || typeof value !== 'object') {
                 return '';
             }
 
@@ -31,24 +31,26 @@ export default {
                 return value.length;
             }
 
-            const title = App.utils.escape(value.title);
-            const mime = App.utils.escape(value.mime);
+            const title = App.utils.escape(value.title ?? '');
+            const mime = App.utils.escape(value.mime ?? '');
             const details = `${title} - ${mime}`;
+            const thumbSrc = (height) => {
+                const id = encodeURIComponent(value._id ?? '');
+                const modified = encodeURIComponent(value._modified ?? '');
+                return App.utils.escape(App.route(`/assets/thumbnail/${id}?m=bestFit&mime=auto&h=${height}&t=${modified}`));
+            };
 
             if (context === 'table-cell') {
 
-                if (value.type === 'image') {
-
-                    const src = App.route(`/assets/thumbnail/${value._id}?m=bestFit&mime=auto&h=20&t=${value._modified}`);
-
-                    return `<img loading="lazy" class="kiss-responsive-height" src="${src}" style="height:20px" title="${details}">`;
+                if (value.type === 'image' && value._id) {
+                    return `<img loading="lazy" class="kiss-responsive-height" src="${thumbSrc(20)}" style="height:20px" title="${details}">`;
                 }
 
                 return `
                     <div class="kiss-flex kiss-flex-middle" gap="xsmall" title="${details}">
                         <div><kiss-svg width="35" height="35" src="${App.base(value.type === 'video' ? 'assets:assets/icons/video.svg' : 'assets:assets/icons/file.svg')}"><canvas width="35" height="35"></canvas></kiss-svg></div>
                         <div class="flex-item-1 kiss-size-xsmall">
-                            <div>${App.utils.truncate(App.utils.escape(value.title || 'n/a'), 30)}</div>
+                            <div>${App.utils.escape(App.utils.truncate(value.title || 'n/a', 30))}</div>
                             <div class="kiss-color-muted">${mime}</div>
                         </div>
                     </div>
@@ -59,11 +61,8 @@ export default {
 
             let media = `<kiss-svg width="${mediaSize}" height="${mediaSize}" src="${App.base(value.type === 'video' ? 'assets:assets/icons/video.svg' : 'assets:assets/icons/file.svg')}"><canvas width="${mediaSize}" height="${mediaSize}"></canvas></kiss-svg>`;
 
-            if (value.type === 'image') {
-
-                const src = App.route(`/assets/thumbnail/${value._id}?m=bestFit&mime=auto&h=${(mediaSize * 2)}&t=${value._modified}`);
-
-                media = `<img loading="lazy" class="kiss-responsive-height kiss-margin-auto" src="${src}" title="${details}" style="height:${mediaSize}px;object-fit:contain;object-position:center;">`;
+            if (value.type === 'image' && value._id) {
+                media = `<img loading="lazy" class="kiss-responsive-height kiss-margin-auto" src="${thumbSrc(mediaSize * 2)}" title="${details}" style="height:${mediaSize}px;object-fit:contain;object-position:center;">`;
             }
 
             return /*html*/ `
