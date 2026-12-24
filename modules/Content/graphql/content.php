@@ -43,6 +43,8 @@ $gql->queries['fields']['content'] = [
 
         if ($args['populate']) {
             $process['populate'] = $args['populate'];
+            $process['apiPopulate'] = true;
+            $process['user'] = $app->helper('auth')->getUser();
         }
 
         if (isset($args['limit'])) $options['limit'] = $args['limit'];
@@ -113,6 +115,8 @@ $gql->queries['fields']['contentTree'] = [
 
         if ($args['populate']) {
             $process['populate'] = $args['populate'];
+            $process['apiPopulate'] = true;
+            $process['user'] = $app->helper('auth')->getUser();
         }
 
         $fields = null;
@@ -172,10 +176,6 @@ $gql->mutations['fields']['saveContentItem'] = [
                 $app->response->status = 403;
                 return ['error' => 'Permission denied'];
             }
-
-            if (isset($data['_state']) && !$app->helper('acl')->isAllowed("content/{$model['name']}/publish", $app->helper('auth')->getUser('role'))) {
-                unset($item['_state']);
-            }
         }
 
         // remove properties not available in the field list
@@ -185,7 +185,10 @@ $gql->mutations['fields']['saveContentItem'] = [
             if (!in_array($key, $allowedKeys)) unset($data[$key]);
         }
 
-        $item = $app->module('content')->saveItem($model['name'], $data, ['user' => $app->helper('auth')->getUser()]);
+        $item = $app->module('content')->saveItem($model['name'], $data, [
+            'user' => $app->helper('auth')->getUser(),
+            'enforcePublishPermission' => true,
+        ]);
 
         return compact('item');
     },

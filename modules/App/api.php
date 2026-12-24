@@ -42,7 +42,8 @@ $this->bind('/api/*', function($params) {
 
     if ($token != 'public' && preg_match('/^USR-/', $token)) {
 
-        $user = $this->dataStorage->findOne('system/users', ['apiKey' => $token]);
+        // Apply the same active-account requirement as password login.
+        $user = $this->dataStorage->findOne('system/users', ['apiKey' => $token, 'active' => true]);
 
         if (!$user) {
             $this->response->status = 412;

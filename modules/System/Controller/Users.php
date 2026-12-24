@@ -42,15 +42,15 @@ class Users extends App {
             $id = $this->user['_id'];
         }
 
-        $isOwnAccount = ($id == $this->user['_id']);
-
         $user = $this->app->dataStorage->findOne('system/users', ['_id' => $id]);
 
         if (!$user) {
             return false;
         }
 
-        if (!$isOwnAccount && !$this->helper('acl')->isSuperAdmin() && ($user['role'] ?? null) === 'admin') {
+        $isOwnAccount = ($user['_id'] === $this->user['_id']);
+
+        if (!$isOwnAccount && !$this->helper('acl')->canManageRole($user['role'] ?? null)) {
             return $this->stop(403);
         }
 
@@ -97,7 +97,7 @@ class Users extends App {
         $user = $this->param('user');
         $password = $this->param('password');
         $isUpdate = \is_array($user) && isset($user['_id']);
-        $isSuperAdmin = $this->helper('acl')->isSuperAdmin();
+        $acl = $this->helper('acl');
 
         if (!$user || !\is_array($user)) {
             return $this->stop(['error' => 'User data is missing'], 412);
@@ -123,7 +123,7 @@ class Users extends App {
                 return $this->stop(['error' => 'User not found'], 404);
             }
 
-            if (!$isSuperAdmin && ($existingUser['role'] ?? null) === 'admin' && $existingUser['_id'] != $this->user['_id']) {
+            if ($existingUser['_id'] !== $this->user['_id'] && !$acl->canManageRole($existingUser['role'] ?? null)) {
                 return $this->stop(['error' => 'Permission denied'], 403);
             }
         }
@@ -146,7 +146,10 @@ class Users extends App {
             $user['role'] = \trim($user['role']);
         }
 
-        if (!$isSuperAdmin && isset($user['role']) && \strtolower($user['role']) === 'admin') {
+        $keepsOwnRole = $existingUser && $existingUser['_id'] === $this->user['_id']
+            && ($user['role'] ?? null) === ($existingUser['role'] ?? null);
+
+        if ((!$isUpdate || isset($user['role'])) && !$keepsOwnRole && !$acl->canManageRole($user['role'] ?? null)) {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
@@ -310,7 +313,7 @@ class Users extends App {
             return $this->stop(['error' => 'User not found'], 404);
         }
 
-        if (!$this->helper('acl')->isSuperAdmin() && ($targetUser['role'] ?? null) === 'admin') {
+        if (!$this->helper('acl')->canManageRole($targetUser['role'] ?? null)) {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
@@ -415,6 +418,21 @@ class Users extends App {
             }
 
             $options['filter']['role'] = (string)$options['role'];
+        }
+
+        $acl = $this->helper('acl');
+        if (!$acl->isSuperAdmin()) {
+            $roles = \array_column($acl->roles(), 'appid');
+            $roles = \array_values(\array_filter($roles, fn($role) => $acl->canManageRole($role)));
+            $scope = ['_id' => $this->user['_id']];
+
+            if ($roles) {
+                $scope = ['$or' => [$scope, ['role' => ['$in' => $roles]]]];
+            }
+
+            $options['filter'] = empty($options['filter'])
+                ? $scope
+                : ['$and' => [$options['filter'], $scope]];
         }
 
         $users = $this->app->dataStorage->find('system/users', $options)->toArray();

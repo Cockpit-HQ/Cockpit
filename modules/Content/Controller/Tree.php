@@ -86,6 +86,8 @@ class Tree extends App {
 
     public function remove($model = null) {
 
+        $this->requireCsrfPost();
+
         $this->helper('session')->close();
 
         $model = $this->module('content')->model($model);
@@ -157,6 +159,8 @@ class Tree extends App {
     }
 
     public function updateOrder($model = null) {
+
+        $this->requireCsrfPost();
 
         $this->helper('session')->close();
 

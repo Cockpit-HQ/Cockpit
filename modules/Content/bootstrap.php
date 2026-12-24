@@ -165,6 +165,16 @@ $this->module('content')->extend([
             }
         }
 
+        if (!empty($context['enforcePublishPermission']) &&
+            !$this->app->helper('acl')->isAllowed("content/{$modelName}/publish", $context['user']['role'] ?? null)) {
+            // Use the stored state, including for singletons saved without an item ID.
+            if ($isUpdate && \is_array($current) && \array_key_exists('_state', $current)) {
+                $item['_state'] = $current['_state'];
+            } else {
+                $item['_state'] = 0;
+            }
+        }
+
         $item['_modified'] = $time;
         $item['_mby'] = $context['user']['_id'] ?? null;
 
@@ -340,12 +350,17 @@ $this->module('content')->extend([
 
         $this->app->helper('content')->replaceLocaleInArrayKeys($pipeline, $process['locale'] ?? '');
 
+        if (!empty($process['readOnlyApi'])) {
+            // Validate the normalized pipeline the storage engine will actually execute.
+            $this->app->helper('content')->assertReadOnlyApiPipeline($pipeline);
+        }
+
         $collection = "content/collections/{$modelName}";
 
-        // check $lookup stagees + permissions
+        // check $lookup stages + permissions
         $allowedModels = null;
 
-        if (isset($process['user']['role'])) {
+        if (!empty($process['readOnlyApi']) || isset($process['user']['role'])) {
             $allowedModels = $this->app->helper('content')->allowedModels($process['user']['role'] ?? null);
         }
 
@@ -498,9 +513,11 @@ $this->module('content')->extend([
 
             if (isset($v['_id'], $v['_model'])) {
 
+                $role = $process['user']['role'] ?? null;
+
                 if (
-                    isset($process['user']['role']) &&
-                    !in_array($v['_model'], $this->app->helper('content')->allowedModels($process['user']['role']))
+                    (!empty($process['apiPopulate']) && !$role) ||
+                    ($role !== null && !in_array($v['_model'], $this->app->helper('content')->allowedModels($role), true))
                 ) {
                     $array[$k] = null;
                     continue;
@@ -520,6 +537,22 @@ $this->module('content')->extend([
     },
 
     '_resolveContentRef' => function ($model, $_id, $process = []) {
+
+        if (!empty($process['apiPopulate'])) {
+            // Cache only unexpanded public items, separately from internal references.
+            $locale = $process['locale'] ?? '';
+            $refs =& $this->props['_apiRefs'][$locale][$model];
+
+            if (!array_key_exists($_id, $refs ?? [])) {
+                $read = isset($process['locale']) ? ['locale' => $locale] : [];
+                $item = $this->item($model, ['_id' => $_id, '_state' => 1], null, $read);
+
+                // Singleton reads do not use the filter passed to item().
+                $refs[$_id] = in_array($item['_state'] ?? null, [1, '1'], true) ? $item : null;
+            }
+
+            return $refs[$_id];
+        }
 
         if (!isset($this->props['_refs'][$model])) {
             $this->props['_refs'][$model] = [];

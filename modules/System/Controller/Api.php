@@ -32,6 +32,10 @@ class Api extends App {
             ];
         }
 
+        if (!$this->helper('acl')->canManageRole($key['role'] ?? null, true)) {
+            return $this->stop(403);
+        }
+
         $this->checkAndLockResource('api.settings.public');
 
         return $this->render('system:views/api/key.php', \compact('key'));
@@ -49,7 +53,7 @@ class Api extends App {
             return false;
         }
 
-        if (!$this->helper('acl')->isSuperAdmin() && ($key['role'] ?? null) === 'admin') {
+        if (!$this->helper('acl')->canManageRole($key['role'] ?? null, true)) {
             return $this->stop(403);
         }
 
@@ -93,7 +97,7 @@ class Api extends App {
             return $this->stop(['error' => 'Key not found'], 404);
         }
 
-        if (!$this->helper('acl')->isSuperAdmin() && ($existing['role'] ?? null) === 'admin') {
+        if (!$this->helper('acl')->canManageRole($existing['role'] ?? null, true)) {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
@@ -137,7 +141,7 @@ class Api extends App {
 
         $key['_modified'] = \time();
         $isUpdate = isset($key['_id']);
-        $isSuperAdmin = $this->helper('acl')->isSuperAdmin();
+        $acl = $this->helper('acl');
         $existing = null;
 
         if ($isUpdate) {
@@ -148,14 +152,14 @@ class Api extends App {
                 return $this->stop(['error' => 'Key not found'], 404);
             }
 
-            if (!$isSuperAdmin && ($existing['role'] ?? null) === 'admin') {
+            if (!$acl->canManageRole($existing['role'] ?? null, true)) {
                 return $this->stop(['error' => 'Permission denied'], 403);
             }
         } else {
             $key['_created'] = $key['_modified'];
         }
 
-        if (!$isSuperAdmin && \strtolower(\trim((string)($key['role'] ?? ''))) === 'admin') {
+        if (!$acl->canManageRole($key['role'] ?? $existing['role'] ?? null, true)) {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
@@ -202,12 +206,9 @@ class Api extends App {
             'sort' => ['name' => 1]
         ])->toArray();
 
-        // admin keys can only be viewed/edited/removed by super admins - don't expose their secrets either
-        if (!$this->helper('acl')->isSuperAdmin()) {
-            $keys = \array_values(\array_filter($keys, fn($key) => ($key['role'] ?? null) !== 'admin'));
-        }
+        $acl = $this->helper('acl');
 
-        return $keys;
+        return \array_values(\array_filter($keys, fn($key) => $acl->canManageRole($key['role'] ?? null, true)));
     }
 
     public function openapi() {

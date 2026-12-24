@@ -60,6 +60,8 @@ foreach ($collections as $name => &$meta) {
 
             if ($args['populate']) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
+                $process['user'] = $app->helper('auth')->getUser();
             }
 
             if (isset($args['limit'])) $options['limit'] = $args['limit'];
@@ -133,6 +135,8 @@ foreach ($singletons as $name => &$meta) {
 
             if (isset($args['populate']) && $args['populate']) {
                 $process['populate'] = $args['populate'];
+                $process['apiPopulate'] = true;
+                $process['user'] = $app->helper('auth')->getUser();
             }
 
             $item = $app->module('content')->item($name, $options, null, $process);

@@ -45,6 +45,16 @@ class Authenticated extends Base {
         return $check;
     }
 
+    protected function requireCsrfPost(): void {
+
+        if ($this->app->request->method !== 'POST') {
+            $this->app->response->headers['Allow'] = 'POST';
+            $this->stop(405);
+        }
+
+        $this->hasValidCsrfToken(true);
+    }
+
     protected function checkAndLockResource($resourceId) {
 
         $meta = null;

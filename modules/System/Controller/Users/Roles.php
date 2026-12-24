@@ -78,7 +78,7 @@ class Roles extends App {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
-        if (!$this->helper('acl')->isSuperAdmin() && !$this->canManageRolePermissions($existing['permissions'] ?? [])) {
+        if (!$this->helper('acl')->isSuperAdmin() && !$this->helper('acl')->canManageRolePermissions($existing['permissions'] ?? [])) {
             return $this->stop(['error' => 'Permission denied'], 403);
         }
 
@@ -119,7 +119,7 @@ class Roles extends App {
                 return $this->stop(['error' => 'Role not found'], 404);
             }
 
-            if (!$isSuperAdmin && !$this->canManageRolePermissions($existing['permissions'] ?? [])) {
+            if (!$isSuperAdmin && !$this->helper('acl')->canManageRolePermissions($existing['permissions'] ?? [])) {
                 return $this->stop(['error' => 'Permission denied'], 403);
             }
         } else {
@@ -160,7 +160,7 @@ class Roles extends App {
         }
 
         // prevent privilege escalation: non-super-admins may only grant permissions they hold
-        if (!$isSuperAdmin && !$this->canManageRolePermissions($role['permissions'])) {
+        if (!$isSuperAdmin && !$this->helper('acl')->canManageRolePermissions($role['permissions'])) {
             return $this->stop(['error' => 'Permission denied: cannot grant permissions you do not hold'], 403);
         }
 
@@ -219,17 +219,6 @@ class Roles extends App {
         ])->toArray();
 
         return $roles;
-    }
-
-    protected function canManageRolePermissions(array $permissions): bool {
-
-        foreach ($permissions as $permission => $enabled) {
-            if ($enabled && !$this->isAllowed((string)$permission)) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     protected function cache() {

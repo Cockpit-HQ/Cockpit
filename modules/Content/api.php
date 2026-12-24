@@ -112,6 +112,7 @@ $this->on('restApi.config', function($restApi) {
 
             if ($populate) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
                 $process['user'] = $app->helper('auth')->getUser();
             }
 
@@ -203,10 +204,6 @@ $this->on('restApi.config', function($restApi) {
                     $app->response->status = 403;
                     return ['error' => 'Permission denied'];
                 }
-
-                if (isset($data['_state']) && !$app->helper('acl')->isAllowed("content/{$model['name']}/publish", $app->helper('auth')->getUser('role'))) {
-                    unset($data['_state']);
-                }
             }
 
             // remove properties not available in the field list
@@ -216,7 +213,10 @@ $this->on('restApi.config', function($restApi) {
                 if (!in_array($key, $allowedKeys)) unset($data[$key]);
             }
 
-            $item = $app->module('content')->saveItem($model['name'], $data, ['user' => $app->helper('auth')->getUser()]);
+            $item = $app->module('content')->saveItem($model['name'], $data, [
+                'user' => $app->helper('auth')->getUser(),
+                'enforcePublishPermission' => true,
+            ]);
 
             return $item;
         }
@@ -307,6 +307,7 @@ $this->on('restApi.config', function($restApi) {
 
             if ($populate) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
                 $process['user'] = $app->helper('auth')->getUser();
             }
 
@@ -506,6 +507,7 @@ $this->on('restApi.config', function($restApi) {
 
             if ($populate) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
                 $process['user'] = $app->helper('auth')->getUser();
             }
 
@@ -633,6 +635,7 @@ $this->on('restApi.config', function($restApi) {
 
                 if ($populate || isset($opts['populate'])) {
                     $process['populate'] = intval($opts['populate'] ?? $populate);
+                    $process['apiPopulate'] = true;
                     $process['user'] = $user;
                 }
 
@@ -758,28 +761,24 @@ $this->on('restApi.config', function($restApi) {
 
             $pipeline = array_merge([['$match' => ['_state' => 1]]], $pipeline);
 
-            // Security check: Disable $out and $merge stages
-            foreach ($pipeline as $stage) {
-                $cmd = array_key_first($stage);
-                if (in_array($cmd, ['$out', '$merge'])) {
-                    $app->response->status = 400;
-                    return ['error' => "The {$cmd} aggregation stage is not allowed via the API."];
-                }
-            }
-
             $process = [
                 'locale' => $app->param('locale', 'default'),
                 'user' => $app->helper('auth')->getUser(),
+                'readOnlyApi' => true,
             ];
             $populate = $app->param('populate:int', null);
 
             if ($populate) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
             }
 
-            $items = $app->module('content')->aggregate($model['name'], $pipeline, $process);
-
-            return $items;
+            try {
+                return $app->module('content')->aggregate($model['name'], $pipeline, $process);
+            } catch (\DomainException $e) {
+                $app->response->status = 400;
+                return ['error' => $e->getMessage()];
+            }
         }
     ]);
 
@@ -867,6 +866,7 @@ $this->on('restApi.config', function($restApi) {
 
             if ($populate) {
                 $process['populate'] = $populate;
+                $process['apiPopulate'] = true;
                 $process['user'] = $app->helper('auth')->getUser();
             }
 

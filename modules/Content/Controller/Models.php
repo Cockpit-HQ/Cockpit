@@ -145,6 +145,8 @@ class Models extends App {
 
     public function saveItem($model = null) {
 
+        $this->requireCsrfPost();
+
         $item = $this->param('item');
 
         if (!$model || !$this->module('content')->exists($model)) {

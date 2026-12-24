@@ -7,6 +7,58 @@ class Content extends \Lime\Helper {
 
     protected array $allowedModels = [];
 
+    // Keep API aggregation independent of the stages installed in the storage driver.
+    private const API_READ_STAGES = [
+        '$match', '$project', '$sort', '$skip', '$limit', '$group', '$count',
+        '$unwind', '$addFields', '$set', '$unset', '$replaceRoot', '$replaceWith',
+        '$sample', '$bucket', '$bucketAuto', '$sortByCount', '$facet', '$geoNear',
+        '$setWindowFields', '$densify', '$fill',
+    ];
+
+    public function assertReadOnlyApiPipeline(array $pipeline, bool $nested = false): void {
+
+        if (!\array_is_list($pipeline)) {
+            throw new \DomainException('Pipeline is not a list of stages.');
+        }
+
+        foreach ($pipeline as $stage) {
+
+            if (!\is_array($stage) || \count($stage) !== 1) {
+                throw new \DomainException('Each aggregation stage must have exactly one operator.');
+            }
+
+            $operator = \array_key_first($stage);
+            $options = $stage[$operator];
+
+            if ($operator === '$lookup' && !$nested) {
+                // Only the simple model lookup goes through aggregate()'s model ACL.
+                if (!\is_array($options) || !\is_string($options['from'] ?? null) ||
+                    \array_key_exists('pipeline', $options)) {
+                    throw new \DomainException('Only simple model lookups are allowed via the API.');
+                }
+                continue;
+            }
+
+            if (!\in_array($operator, self::API_READ_STAGES, true)) {
+                throw new \DomainException('Aggregation stage is not allowed via the API.');
+            }
+
+            if ($operator === '$facet') {
+
+                if (!\is_array($options)) {
+                    throw new \DomainException('Invalid aggregation facet.');
+                }
+
+                foreach ($options as $subPipeline) {
+                    if (!\is_array($subPipeline)) {
+                        throw new \DomainException('Invalid aggregation facet pipeline.');
+                    }
+                    $this->assertReadOnlyApiPipeline($subPipeline, true);
+                }
+            }
+        }
+    }
+
     /**
      * Get the allowed models for a specific role.
      *

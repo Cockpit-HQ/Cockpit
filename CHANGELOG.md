@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+- REST and GraphQL: only expand published linked content from models readable by the API caller
+- Content API: restrict aggregation to supported read-only stages and enforce model permissions for lookups
+- REST and GraphQL: enforce publish permissions when creating and updating content
+- Content Admin: require POST and CSRF validation when saving model items, reordering trees, or removing tree nodes
+- Users, Roles & API Keys: prevent delegated managers from assigning or managing roles beyond their own permissions
+- API authentication: reject personal API keys belonging to inactive users
+
 ## 2.14.2 (2026-12-08)
 
 - Upgrade TipTap to v3.32.1

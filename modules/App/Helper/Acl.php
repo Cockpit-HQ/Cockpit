@@ -157,6 +157,63 @@ class Acl extends \Lime\Helper {
     }
 
     /**
+     * Check whether the current user can delegate or manage a stored role.
+     * API keys may deliberately have no role, but unknown role IDs are not empty roles.
+     */
+    public function canManageRole(mixed $role, bool $allowUnassigned = false): bool {
+
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($allowUnassigned && ($role === null || $role === '')) {
+            return true;
+        }
+
+        if (!\is_string($role) || \strtolower($role) === 'admin' || !isset($this->roles[$role])) {
+            return false;
+        }
+
+        $permissions = $this->roles[$role]['permissions'] ?? null;
+
+        return \is_array($permissions) && $this->canManageRolePermissions($permissions);
+    }
+
+    public function canManageRolePermissions(array $permissions): bool {
+
+        $caller = $this->app->helper('auth')->getUser('role');
+
+        if ($this->isSuperAdmin($caller)) {
+            return true;
+        }
+
+        if (!\is_string($caller) || !isset($this->roles[$caller])) {
+            return false;
+        }
+
+        foreach ($permissions as $permission => $enabled) {
+
+            if (!$enabled) {
+                continue;
+            }
+
+            if (!$this->isAllowed((string)$permission, $caller)) {
+                return false;
+            }
+
+            $entry = $this->roles[$caller]['expressions'][$permission] ?? null;
+            $expression = \is_array($entry) ? ($entry['expr'] ?? '') : $entry;
+
+            // Delegating to another identity cannot preserve a user- or item-dependent restriction.
+            if (\is_string($expression) && \trim($expression) !== '') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Cache the roles and their permissions.
      *
      * @return array The cached roles.
